@@ -107,15 +107,10 @@ STATICFILES_STORAGE = 'whitenoise.storage.CompressedStaticFilesStorage'
 STATIC_URL  = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-# ── Email: Resend SMTP ────────────────────────────────────────────────────────
-EMAIL_BACKEND       = 'django.core.mail.backends.smtp.EmailBackend'
-EMAIL_HOST          = 'smtp.resend.com'
-EMAIL_PORT          = 587
-EMAIL_USE_TLS       = True
-EMAIL_HOST_USER     = 'resend'
-EMAIL_HOST_PASSWORD = config('RESEND_API_KEY', default='')
-EMAIL_TIMEOUT       = 10
-DEFAULT_FROM_EMAIL  = config('DEFAULT_FROM_EMAIL', default='Filesterr <noreply@filesterr.com>')
+# ── Email: Resend HTTP API (avoids SMTP port blocks on Render free tier) ──────
+EMAIL_BACKEND  = 'apps.core.email_backend.ResendEmailBackend'
+RESEND_API_KEY = config('RESEND_API_KEY', default='')
+DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='Filesterr <noreply@filesterr.com>')
 
 # ── Security ──────────────────────────────────────────────────────────────────
 SECURE_SSL_REDIRECT            = config('SECURE_SSL_REDIRECT', default=True, cast=bool)
