@@ -114,6 +114,7 @@ DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='Filesterr <noreply@fi
 
 # ── Paddle Billing ────────────────────────────────────────────────────────────
 PADDLE_WEBHOOK_SECRET = config('PADDLE_WEBHOOK_SECRET', default='')
+PADDLE_API_KEY        = config('PADDLE_API_KEY', default='')
 
 # ── Security ──────────────────────────────────────────────────────────────────
 SECURE_SSL_REDIRECT            = config('SECURE_SSL_REDIRECT', default=True, cast=bool)

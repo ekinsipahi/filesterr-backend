@@ -76,6 +76,23 @@ class PaymentWebhookView(APIView):
         return Response(status=status.HTTP_200_OK)
 
 
+class PaddlePortalView(APIView):
+    """
+    GET /api/v1/payments/paddle/portal/
+    Returns a one-time Paddle Customer Portal URL for the authenticated user.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        url = paddle_handler.get_portal_url(request.user)
+        if not url:
+            return Response(
+                {'error': 'No active Paddle subscription found.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response({'url': url})
+
+
 class PaddleWebhookView(APIView):
     """
     POST /api/v1/payments/paddle/webhook/

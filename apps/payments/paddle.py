@@ -1,5 +1,5 @@
 """
-Paddle Billing webhook handler.
+Paddle Billing webhook handler + Customer Portal helper.
 
 Signature verification:
   Header: Paddle-Signature: ts=<timestamp>;h1=<hex>
@@ -11,12 +11,84 @@ import hmac
 import logging
 from datetime import datetime, timezone as dt_tz
 
+import requests as http
 from django.conf import settings
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-VALID_PLANS = {'premium', 'pro', 'promax'}
+VALID_PLANS  = {'premium', 'pro', 'promax'}
+_PADDLE_BASE = 'https://api.paddle.com'
+
+
+def _paddle_headers() -> dict:
+    api_key = getattr(settings, 'PADDLE_API_KEY', '')
+    return {
+        'Authorization': f'Bearer {api_key}',
+        'Content-Type':  'application/json',
+    }
+
+
+# ── Customer Portal ───────────────────────────────────────────────────────────
+
+def get_portal_url(user) -> str | None:
+    """
+    Generate a Paddle Customer Portal URL for the user.
+    The user can cancel, update payment method, and view invoices there.
+    Returns the portal URL or None if no active Paddle subscription found.
+    """
+    from .models import Payment
+
+    api_key = getattr(settings, 'PADDLE_API_KEY', '')
+    if not api_key:
+        logger.warning('PADDLE_API_KEY not set — cannot generate portal URL')
+        return None
+
+    payment = (
+        Payment.objects
+        .filter(user=user, provider='paddle', status=Payment.Status.FINISHED)
+        .filter(provider_pay_id__startswith='sub_')
+        .order_by('-created_at')
+        .first()
+    )
+    if not payment:
+        logger.info('No Paddle subscription found for user=%s', user.pk)
+        return None
+
+    subscription_id = payment.provider_pay_id
+    headers = _paddle_headers()
+
+    try:
+        # Step 1: get customer_id from subscription
+        resp = http.get(
+            f'{_PADDLE_BASE}/subscriptions/{subscription_id}',
+            headers=headers,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        customer_id = resp.json().get('data', {}).get('customer_id', '')
+        if not customer_id:
+            logger.warning('Paddle subscription %s has no customer_id', subscription_id)
+            return None
+
+        # Step 2: create portal session scoped to this subscription
+        resp = http.post(
+            f'{_PADDLE_BASE}/customers/{customer_id}/portal-sessions',
+            json={'subscription_ids': [subscription_id]},
+            headers=headers,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json().get('data', {})
+        urls = data.get('urls', {})
+        return (
+            urls.get('general', {}).get('overview')
+            or urls.get('overview')
+            or data.get('url')
+        )
+    except Exception:
+        logger.exception('Paddle portal session creation failed for user=%s', user.pk)
+        return None
 
 
 # ── Signature ─────────────────────────────────────────────────────────────────
