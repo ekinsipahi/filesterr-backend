@@ -5,6 +5,7 @@ from .api.views import (
     TokenRefreshAPIView,
     MeView,
     VerifyEmailView,
+    ResendVerificationView,
     OAuthRedirectView,
     OAuthCallbackView,
     ForgotPasswordView,
@@ -20,7 +21,8 @@ urlpatterns = [
     path('me/',             MeView.as_view(),              name='auth-me'),
 
     # Email verification
-    path('verify-email/',   VerifyEmailView.as_view(),     name='auth-verify-email'),
+    path('verify-email/',          VerifyEmailView.as_view(),          name='auth-verify-email'),
+    path('resend-verification/',   ResendVerificationView.as_view(),   name='auth-resend-verification'),
 
     # OAuth  →  /api/v1/auth/google/redirect/  &  /api/v1/auth/google/callback/
     path('<str:provider>/redirect/', OAuthRedirectView.as_view(), name='oauth-redirect'),

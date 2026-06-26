@@ -2,6 +2,7 @@
 Auth service — view'lardan iş mantığını ayırır.
 View → Service → Model/Cache
 """
+import logging
 import secrets
 from datetime import datetime, timedelta
 
@@ -11,6 +12,8 @@ from django.core.mail import send_mail
 from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import RefreshToken
+
+logger = logging.getLogger(__name__)
 
 from .models import UserToken
 from .oauth import get_provider, OAuthUserInfo
@@ -64,14 +67,18 @@ class EmailVerificationService:
             'year':        datetime.now().year,
         })
 
-        send_mail(
-            subject='Verify your Filesterr email',
-            message=f'Verify your email: {verify_url}\n\nExpires in 24 hours.',
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[user.email],
-            html_message=html,
-            fail_silently=True,
-        )
+        try:
+            send_mail(
+                subject='Verify your Filesterr email',
+                message=f'Verify your email: {verify_url}\n\nExpires in 24 hours.',
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[user.email],
+                html_message=html,
+                fail_silently=False,
+            )
+        except Exception as exc:
+            logger.error('Verification email failed for %s: %s', user.email, exc)
+            raise
 
     @staticmethod
     def verify_email(token: str) -> User:
@@ -199,14 +206,18 @@ class PasswordResetService:
             'year':        datetime.now().year,
         })
 
-        send_mail(
-            subject='Reset your Filesterr password',
-            message=f'Reset your password: {reset_url}\n\nExpires in 1 hour.',
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[email],
-            html_message=html,
-            fail_silently=True,
-        )
+        try:
+            send_mail(
+                subject='Reset your Filesterr password',
+                message=f'Reset your password: {reset_url}\n\nExpires in 1 hour.',
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[email],
+                html_message=html,
+                fail_silently=False,
+            )
+        except Exception as exc:
+            logger.error('Password reset email failed for %s: %s', email, exc)
+            raise
 
     @staticmethod
     def reset_password(token: str, new_password: str) -> None:

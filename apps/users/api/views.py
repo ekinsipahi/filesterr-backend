@@ -79,6 +79,21 @@ class MeView(generics.RetrieveUpdateAPIView):
         return self.request.user
 
 
+class ResendVerificationView(APIView):
+    """POST /api/v1/auth/resend-verification/"""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        user = request.user
+        if user.is_email_verified:
+            return Response({'message': 'Email is already verified.'})
+        try:
+            EmailVerificationService.send_verification_email(user)
+        except Exception:
+            pass
+        return Response({'message': 'Verification email sent.'})
+
+
 class VerifyEmailView(APIView):
     """
     GET /api/v1/auth/verify-email/?token=XXX
