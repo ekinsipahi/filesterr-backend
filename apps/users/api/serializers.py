@@ -31,8 +31,11 @@ class LoginSerializer(TokenObtainPairSerializer):
         data = super().validate(attrs)
 
         if not self.user.is_email_verified:
-            from apps.users.services import EmailVerificationService
-            EmailVerificationService.send_verification_email(self.user)
+            try:
+                from apps.users.services import EmailVerificationService
+                EmailVerificationService.send_verification_email(self.user)
+            except Exception:
+                pass
             raise serializers.ValidationError({
                 'code':    'email_not_verified',
                 'message': 'Please verify your email. We just resent the verification link to your inbox.',
