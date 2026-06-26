@@ -1,0 +1,80 @@
+from rest_framework import serializers
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+
+User = get_user_model()
+
+
+class RegisterSerializer(serializers.ModelSerializer):
+    password  = serializers.CharField(write_only=True, min_length=8, validators=[validate_password])
+    password2 = serializers.CharField(write_only=True)
+
+    class Meta:
+        model  = User
+        fields = ('email', 'username', 'password', 'password2', 'plan')
+        extra_kwargs = {'plan': {'required': False}}
+
+    def validate(self, attrs):
+        if attrs['password'] != attrs.pop('password2'):
+            raise serializers.ValidationError({'password': 'Passwords do not match.'})
+        return attrs
+
+    def create(self, validated_data):
+        return User.objects.create_user(**validated_data)
+
+
+class LoginSerializer(TokenObtainPairSerializer):
+    """Email doğrulanmamışsa login engellenir ve doğrulama emaili yeniden gönderilir."""
+
+    def validate(self, attrs):
+        data = super().validate(attrs)
+
+        if not self.user.is_email_verified:
+            from apps.users.services import EmailVerificationService
+            EmailVerificationService.send_verification_email(self.user)
+            raise serializers.ValidationError({
+                'code':    'email_not_verified',
+                'message': 'Please verify your email. We just resent the verification link to your inbox.',
+            })
+
+        return data
+
+
+class UserSerializer(serializers.ModelSerializer):
+    plan_config = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = User
+        fields = (
+            'id', 'email', 'username', 'plan', 'provider',
+            'avatar_url', 'is_email_verified', 'plan_config', 'created_at',
+            'api_key', 'plan_expires_at', 'payment_method',
+        )
+        read_only_fields = ('id', 'created_at', 'plan_config', 'provider', 'is_email_verified', 'api_key', 'plan_expires_at', 'payment_method')
+
+    def get_plan_config(self, obj):
+        cfg = obj.plan_config.copy()
+        cfg['storage_limit_gb']   = round(cfg['storage_limit']   / 1024**3, 1)
+        cfg['file_size_limit_gb'] = round(cfg['file_size_limit'] / 1024**3, 1)
+        cfg.pop('storage_limit')
+        cfg.pop('file_size_limit')
+        return cfg
+
+
+class ForgotPasswordSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+
+class ResetPasswordSerializer(serializers.Serializer):
+    token    = serializers.CharField()
+    password = serializers.CharField(min_length=8, validators=[validate_password])
+
+
+class OAuthCallbackSerializer(serializers.Serializer):
+    code  = serializers.CharField()
+    state = serializers.CharField(required=False, default='')
+
+
+class VerifyEmailSerializer(serializers.Serializer):
+    token = serializers.CharField()

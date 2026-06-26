@@ -1,0 +1,145 @@
+"""
+R2 free-tier capacity guard.
+
+Tracks monthly upload ops (Class A) and total storage against the R2 free
+tier + any budget unlocked by paying users.  When the combined ceiling is
+reached, free / anonymous uploads are blocked so we never get a surprise
+Cloudflare bill.
+
+Free tier (monthly):
+  Storage  : 10 GB-month
+  Class A  : 1 000 000 ops   (PutObject / upload)
+  Class B  : 10 000 000 ops  (GetObject / download)  — not tracked here
+
+Budget expansion:
+  Each paid subscription contributes a fraction of its MRR to the R2 budget.
+  MRR_TO_R2_RATIO = 0.40 means we're willing to spend 40 % of MRR on R2.
+  Remaining 60 % covers other costs (server, bandwidth, etc.).
+
+Safety buffer: BUFFER = 0.88 — we stop at 88 % of the ceiling so rounding
+and concurrency bursts never push us over.
+"""
+import logging
+from datetime import date
+
+from django.core.cache import cache
+from django.db.models import Sum
+
+logger = logging.getLogger(__name__)
+
+# ── R2 free tier ──────────────────────────────────────────────────────────────
+_FREE_STORAGE_GB   = 10
+_FREE_CLASS_A_OPS  = 1_000_000
+
+# ── R2 paid rates (USD) ───────────────────────────────────────────────────────
+_R2_USD_PER_GB     = 0.015          # per GB-month
+_R2_USD_PER_M_OPS  = 4.50           # per million Class A ops
+
+# ── Budget parameters ─────────────────────────────────────────────────────────
+_MRR_TO_R2_RATIO   = 0.40           # 40 % of MRR allocated to R2
+_BUFFER            = 0.88           # stop at 88 % of ceiling
+
+# ── Plan prices (monthly USD) ─────────────────────────────────────────────────
+_PLAN_PRICES = {
+    'premium': 4.99,
+    'pro':     9.99,
+    'promax':  19.99,
+}
+
+# ── Cache keys ────────────────────────────────────────────────────────────────
+_BUDGET_CACHE_TTL  = 3600           # recompute budget hourly
+_COUNTER_TTL       = 35 * 86400     # 35 days (covers full month rollover)
+
+
+def _month_key() -> str:
+    d = date.today()
+    return f'r2:ops:{d.year}-{d.month:02d}'
+
+
+def increment_upload_counter() -> int:
+    """Call once per successful upload. Returns new counter value."""
+    key = _month_key()
+    try:
+        cache.add(key, 0, timeout=_COUNTER_TTL)
+        return cache.incr(key)
+    except Exception:
+        return 0
+
+
+def _get_monthly_uploads() -> int:
+    return int(cache.get(_month_key()) or 0)
+
+
+def _get_storage_gb() -> float:
+    """Sum of all active file sizes in GB."""
+    try:
+        from apps.files.models import File
+        total = File.objects.filter(
+            status__in=('ready', 'claimed'),
+        ).aggregate(s=Sum('size'))['s'] or 0
+        return total / (1024 ** 3)
+    except Exception:
+        return 0.0
+
+
+def _get_monthly_mrr() -> float:
+    """Sum of monthly plan prices for all active paid users. Cached 1 h."""
+    cache_key = 'r2:mrr'
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return float(cached)
+    try:
+        from apps.users.models import User
+        users = User.objects.filter(plan__in=list(_PLAN_PRICES)).values_list('plan', flat=True)
+        mrr = sum(_PLAN_PRICES.get(p, 0) for p in users)
+        cache.set(cache_key, mrr, timeout=_BUDGET_CACHE_TTL)
+        return mrr
+    except Exception:
+        return 0.0
+
+
+def _compute_ceiling() -> dict:
+    """
+    Returns the effective monthly ceiling dict:
+      { 'storage_gb': float, 'class_a_ops': int }
+    """
+    mrr          = _get_monthly_mrr()
+    r2_budget    = mrr * _MRR_TO_R2_RATIO
+
+    extra_gb     = r2_budget / _R2_USD_PER_GB
+    extra_ops    = (r2_budget / _R2_USD_PER_M_OPS) * 1_000_000
+
+    storage_ceil = (_FREE_STORAGE_GB  + extra_gb)  * _BUFFER
+    ops_ceil     = (_FREE_CLASS_A_OPS + extra_ops) * _BUFFER
+
+    return {'storage_gb': storage_ceil, 'class_a_ops': int(ops_ceil)}
+
+
+def is_upload_allowed() -> bool:
+    """
+    Returns True if a free/anonymous upload can proceed.
+    Premium+ uploads bypass this check entirely (called from view).
+    """
+    try:
+        ceiling      = _compute_ceiling()
+        storage_gb   = _get_storage_gb()
+        monthly_ops  = _get_monthly_uploads()
+
+        if storage_gb >= ceiling['storage_gb']:
+            logger.info(
+                'R2 capacity: storage %.2f GB >= ceiling %.2f GB — blocking free upload',
+                storage_gb, ceiling['storage_gb'],
+            )
+            return False
+
+        if monthly_ops >= ceiling['class_a_ops']:
+            logger.info(
+                'R2 capacity: ops %d >= ceiling %d — blocking free upload',
+                monthly_ops, ceiling['class_a_ops'],
+            )
+            return False
+
+        return True
+    except Exception:
+        logger.exception('R2 capacity check failed — allowing upload as safe fallback')
+        return True  # fail open: never block uploads due to our own bug

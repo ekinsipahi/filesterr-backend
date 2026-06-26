@@ -1,0 +1,116 @@
+"""
+Production — Render (web) + Supabase (PostgreSQL) + Cloudflare R2 + Netlify (frontend)
+
+Redis isteğe bağlı:
+  - Varsa: Celery + cache tam çalışır
+  - Yoksa: Celery çalışmaz, scheduled task'lar /api/v1/cron/ endpoint'i
+           üzerinden cron-job.org veya GitHub Actions ile tetiklenir.
+           Cache için locmem kullanılır (her restart'ta sıfırlanır).
+"""
+from .base import *
+
+DEBUG = False
+
+ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='').split(',')
+
+# Render, Netlify'ın proxy'si üzerinden gelir — origin header'ı güven
+CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default='').split(',')
+
+# ── Database: Supabase (PostgreSQL) ───────────────────────────────────────────
+# Supabase → Project Settings → Database → Connection string (URI)
+# Transaction Mode pooler kullan (port 6543) — Render ephemeral connections için
+# DB_URL=postgresql://postgres.[PROJECT]:[PASS]@aws-0-[REGION].pooler.supabase.com:6543/postgres
+_DB_URL = config('DATABASE_URL', default='')
+if _DB_URL:
+    import dj_database_url
+    DATABASES = {
+        'default': dj_database_url.parse(
+            _DB_URL,
+            conn_max_age=0,   # Transaction pooler gerektirir — persistent conn yok
+            ssl_require=True,
+        )
+    }
+else:
+    # Ayrı env var'larla da ayarlanabilir
+    DATABASES = {
+        'default': {
+            'ENGINE':   'django.db.backends.postgresql',
+            'NAME':     config('DB_NAME'),
+            'USER':     config('DB_USER'),
+            'PASSWORD': config('DB_PASSWORD'),
+            'HOST':     config('DB_HOST'),
+            'PORT':     config('DB_PORT', default='5432'),
+            'OPTIONS':  {'connect_timeout': 10, 'sslmode': 'require'},
+            'CONN_MAX_AGE': 0,
+        }
+    }
+
+# ── Cache & Celery: Redis isteğe bağlı ───────────────────────────────────────
+_REDIS_URL = config('REDIS_URL', default='')
+
+if _REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND':  'django_redis.cache.RedisCache',
+            'LOCATION': _REDIS_URL,
+            'OPTIONS':  {'CLIENT_CLASS': 'django_redis.client.DefaultClient'},
+        }
+    }
+    CELERY_BROKER_URL     = _REDIS_URL
+    CELERY_RESULT_BACKEND = _REDIS_URL
+else:
+    # Redis yoksa → locmem (restart'ta sıfırlanır ama tüm sync özellikler çalışır)
+    # Scheduled task'lar /api/v1/cron/ üzerinden tetiklenmeli
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        }
+    }
+    CELERY_BROKER_URL     = 'memory://'
+    CELERY_RESULT_BACKEND = 'cache+memory://'
+
+CELERY_ACCEPT_CONTENT    = ['json']
+CELERY_TASK_SERIALIZER   = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE          = 'UTC'
+
+# ── Storage: Cloudflare R2 ────────────────────────────────────────────────────
+DEFAULT_FILE_STORAGE    = 'apps.core.storage.r2.R2Storage'
+AWS_ACCESS_KEY_ID       = config('R2_ACCESS_KEY_ID')
+AWS_SECRET_ACCESS_KEY   = config('R2_SECRET_ACCESS_KEY')
+AWS_STORAGE_BUCKET_NAME = config('R2_BUCKET_NAME')
+AWS_S3_ENDPOINT_URL     = config('R2_ENDPOINT_URL')
+AWS_S3_REGION_NAME      = 'auto'
+AWS_DEFAULT_ACL         = None
+AWS_S3_FILE_OVERWRITE   = False
+AWS_QUERYSTRING_AUTH    = True
+AWS_S3_SIGNATURE_VERSION = 's3v4'
+
+# ── Static files: WhiteNoise (Render'da harici statik sunucu yoktur) ──────────
+MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
+STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# ── Email: Resend SMTP ────────────────────────────────────────────────────────
+EMAIL_BACKEND       = 'django.core.mail.backends.smtp.EmailBackend'
+EMAIL_HOST          = 'smtp.resend.com'
+EMAIL_PORT          = 587
+EMAIL_USE_TLS       = True
+EMAIL_HOST_USER     = 'resend'
+EMAIL_HOST_PASSWORD = config('RESEND_API_KEY')
+DEFAULT_FROM_EMAIL  = config('DEFAULT_FROM_EMAIL', default='Filesterr <noreply@filesterr.com>')
+
+# ── Security ──────────────────────────────────────────────────────────────────
+SECURE_SSL_REDIRECT            = True
+SESSION_COOKIE_SECURE          = True
+CSRF_COOKIE_SECURE             = True
+SECURE_HSTS_SECONDS            = 31536000
+SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+SECURE_HSTS_PRELOAD            = True
+SECURE_PROXY_SSL_HEADER        = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# ── Sentry ────────────────────────────────────────────────────────────────────
+_SENTRY_DSN = config('SENTRY_DSN', default='')
+if _SENTRY_DSN:
+    import sentry_sdk
+    sentry_sdk.init(dsn=_SENTRY_DSN, traces_sample_rate=0.2)
