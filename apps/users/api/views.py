@@ -82,15 +82,24 @@ class MeView(generics.RetrieveUpdateAPIView):
 class ResendVerificationView(APIView):
     """POST /api/v1/auth/resend-verification/"""
     permission_classes = [permissions.IsAuthenticated]
+    _COOLDOWN = 900  # 15 minutes
 
     def post(self, request):
+        from django.core.cache import cache
         user = request.user
         if user.is_email_verified:
             return Response({'message': 'Email is already verified.'})
+        cache_key = f'resend_verify:{user.pk}'
+        if cache.get(cache_key):
+            return Response(
+                {'error': 'Please wait 15 minutes before requesting another email.'},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         try:
             EmailVerificationService.send_verification_email(user)
         except Exception:
             pass
+        cache.set(cache_key, True, self._COOLDOWN)
         return Response({'message': 'Verification email sent.'})
 
 
