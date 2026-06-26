@@ -45,7 +45,8 @@ class LoginSerializer(TokenObtainPairSerializer):
 
 
 class UserSerializer(serializers.ModelSerializer):
-    plan_config = serializers.SerializerMethodField()
+    plan_config            = serializers.SerializerMethodField()
+    has_paddle_subscription = serializers.SerializerMethodField()
 
     class Meta:
         model  = User
@@ -53,8 +54,18 @@ class UserSerializer(serializers.ModelSerializer):
             'id', 'email', 'username', 'plan', 'provider',
             'avatar_url', 'is_email_verified', 'plan_config', 'created_at',
             'api_key', 'plan_expires_at', 'payment_method',
+            'has_paddle_subscription',
         )
-        read_only_fields = ('id', 'created_at', 'plan_config', 'provider', 'is_email_verified', 'api_key', 'plan_expires_at', 'payment_method')
+        read_only_fields = ('id', 'created_at', 'plan_config', 'provider', 'is_email_verified', 'api_key', 'plan_expires_at', 'payment_method', 'has_paddle_subscription')
+
+    def get_has_paddle_subscription(self, obj):
+        from apps.payments.models import Payment
+        return Payment.objects.filter(
+            user=obj,
+            provider='paddle',
+            status=Payment.Status.FINISHED,
+            provider_pay_id__startswith='sub_',
+        ).exists()
 
     def get_plan_config(self, obj):
         cfg = obj.plan_config.copy()
