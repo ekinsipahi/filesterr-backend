@@ -34,7 +34,10 @@ class RegisterView(generics.CreateAPIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
 
-        EmailVerificationService.send_verification_email(user)
+        try:
+            EmailVerificationService.send_verification_email(user)
+        except Exception:
+            pass
 
         # Auto-claim any anonymous files uploaded before registration
         from django.conf import settings as _s
@@ -180,7 +183,10 @@ class ForgotPasswordView(APIView):
     def post(self, request):
         serializer = ForgotPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        PasswordResetService.send_reset_email(serializer.validated_data['email'])
+        try:
+            PasswordResetService.send_reset_email(serializer.validated_data['email'])
+        except Exception:
+            pass
         return Response({
             'message': 'If that email exists, a reset link has been sent.'
         })
