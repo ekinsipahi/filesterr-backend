@@ -3,6 +3,7 @@ services:
     name: filesterr-api
     runtime: python
     plan: free
+    pythonVersion: "3.12.10"
     buildCommand: |
       pip install -r requirements/prod.txt &&
       python manage.py collectstatic --noinput --settings=config.settings.prod &&
@@ -133,6 +134,7 @@ services:
   - type: cron
     name: filesterr-cron-hourly
     runtime: python
+    pythonVersion: "3.12.10"
     schedule: "0 * * * *"
     buildCommand: pip install requests
     startCommand: python scripts/cron_hourly.py
@@ -149,6 +151,7 @@ services:
   - type: cron
     name: filesterr-cron-daily
     runtime: python
+    pythonVersion: "3.12.10"
     schedule: "0 2 * * *"
     buildCommand: pip install requests
     startCommand: python scripts/cron_daily.py
