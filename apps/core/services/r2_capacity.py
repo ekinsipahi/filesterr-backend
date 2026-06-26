@@ -23,7 +23,7 @@ import logging
 from datetime import date
 
 from django.core.cache import cache
-from django.db.models import Sum
+from django.db.models import F, Sum
 
 logger = logging.getLogger(__name__)
 
@@ -48,26 +48,37 @@ _PLAN_PRICES = {
 
 # ── Cache keys ────────────────────────────────────────────────────────────────
 _BUDGET_CACHE_TTL  = 3600           # recompute budget hourly
-_COUNTER_TTL       = 35 * 86400     # 35 days (covers full month rollover)
 
 
 def _month_key() -> str:
     d = date.today()
-    return f'r2:ops:{d.year}-{d.month:02d}'
+    return f'{d.year}-{d.month:02d}'
 
 
 def increment_upload_counter() -> int:
-    """Call once per successful upload. Returns new counter value."""
+    """Call once per successful upload. Returns new counter value.
+
+    Uses DB atomic F() update — correct across multiple workers and restarts.
+    """
     key = _month_key()
     try:
-        cache.add(key, 0, timeout=_COUNTER_TTL)
-        return cache.incr(key)
+        from apps.core.models import R2OpsCounter
+        R2OpsCounter.objects.get_or_create(year_month=key, defaults={'ops': 0})
+        R2OpsCounter.objects.filter(year_month=key).update(ops=F('ops') + 1)
+        return R2OpsCounter.objects.get(year_month=key).ops
     except Exception:
+        logger.exception('R2 ops counter DB update failed — returning 0')
         return 0
 
 
 def _get_monthly_uploads() -> int:
-    return int(cache.get(_month_key()) or 0)
+    key = _month_key()
+    try:
+        from apps.core.models import R2OpsCounter
+        val = R2OpsCounter.objects.filter(year_month=key).values_list('ops', flat=True).first()
+        return int(val or 0)
+    except Exception:
+        return 0
 
 
 def _get_storage_gb() -> float:

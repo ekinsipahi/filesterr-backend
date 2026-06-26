@@ -112,3 +112,16 @@ class MediaFireAccount(UUIDModel, TimeStampedModel):
     @property
     def available_bytes(self) -> int:
         return max(0, self.storage_limit_bytes - self.used_bytes)
+
+
+class R2OpsCounter(models.Model):
+    """Persistent monthly R2 Class A ops counter. Replaces unreliable cache.incr()."""
+    year_month = models.CharField(max_length=7, unique=True, db_index=True)  # "2026-06"
+    ops        = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'r2_ops_counters'
+
+    def __str__(self):
+        return f'{self.year_month}: {self.ops:,} ops'

@@ -5,7 +5,7 @@ services:
     plan: free
     buildCommand: |
       pip install -r requirements/prod.txt &&
-      python manage.py collectstatic --noinput &&
+      python manage.py collectstatic --noinput --settings=config.settings.prod &&
       python manage.py migrate --settings=config.settings.prod
     startCommand: >
       gunicorn config.wsgi:application
@@ -128,3 +128,35 @@ services:
       # Redis (opsiyonel — yoksa locmem + cron endpoint kullanılır)
       - key: REDIS_URL
         sync: false
+
+  # ── Hourly cron: cleanup_expired_files + pull_ad_stats ──────────────────────
+  - type: cron
+    name: filesterr-cron-hourly
+    runtime: python
+    schedule: "0 * * * *"
+    buildCommand: pip install requests
+    startCommand: python scripts/cron_hourly.py
+    envVars:
+      - key: BACKEND_URL
+        value: https://filesterr-backend.onrender.com   # Set to your Render web service URL
+      - key: CRON_SECRET
+        fromService:
+          name: filesterr-api
+          type: web
+          envVarKey: CRON_SECRET
+
+  # ── Daily cron: decay_bandit_params + send_expiry_reminders ─────────────────
+  - type: cron
+    name: filesterr-cron-daily
+    runtime: python
+    schedule: "0 2 * * *"
+    buildCommand: pip install requests
+    startCommand: python scripts/cron_daily.py
+    envVars:
+      - key: BACKEND_URL
+        value: https://filesterr-backend.onrender.com   # Set to your Render web service URL
+      - key: CRON_SECRET
+        fromService:
+          name: filesterr-api
+          type: web
+          envVarKey: CRON_SECRET

@@ -276,10 +276,11 @@ VISITOR_COOKIE_MAX_AGE = 365 * 24 * 3600
 CRON_SECRET = config('CRON_SECRET', default='')
 
 # ── NOWPayments (crypto checkout) ─────────────────────────────────────────────
-NOWPAYMENTS_API_KEY   = config('NOWPAYMENTS_API_KEY',   default='')
+NOWPAYMENTS_API_KEY    = config('NOWPAYMENTS_API_KEY',    default='')
 NOWPAYMENTS_IPN_SECRET = config('NOWPAYMENTS_IPN_SECRET', default='')
-NOWPAYMENTS_SANDBOX   = config('NOWPAYMENTS_SANDBOX',   default=True, cast=bool)
-SITE_URL              = config('SITE_URL', default='https://filesterr.com')
+NOWPAYMENTS_PUBLIC_KEY = config('NOWPAYMENTS_PUBLIC_KEY', default='')
+NOWPAYMENTS_SANDBOX    = config('NOWPAYMENTS_SANDBOX',    default=True, cast=bool)
+SITE_URL               = config('SITE_URL', default='https://filesterr.com')
 
 # ── Ad Network Stats APIs ─────────────────────────────────────────────────────
 AD_STATS_ADSTERRA_KEY          = config('ADSTERRA_API_KEY',          default='')

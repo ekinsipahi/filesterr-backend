@@ -88,7 +88,10 @@ AWS_S3_SIGNATURE_VERSION = 's3v4'
 
 # ── Static files: WhiteNoise (Render'da harici statik sunucu yoktur) ──────────
 MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+# CompressedStaticFilesStorage (manifest değil) — manifest sürümü staticfiles.json
+# gerektirdiğinden collectstatic hata verirse admin CSS tamamen kırılır.
+STATICFILES_STORAGE = 'whitenoise.storage.CompressedStaticFilesStorage'
+STATIC_URL  = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # ── Email: Resend SMTP ────────────────────────────────────────────────────────
