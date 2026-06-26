@@ -33,19 +33,25 @@ SUPPORTED_TASKS = {
 
 
 class CronTriggerView(APIView):
-    permission_classes = [permissions.AllowAny]
+    # Bypass JWT auth — this endpoint uses its own Bearer secret check below
+    authentication_classes = []
+    permission_classes     = [permissions.AllowAny]
 
     def post(self, request):
-        # Shared secret auth
+        # Shared secret auth — accept header OR query param (simpler for cron-job.org)
         secret = getattr(settings, 'CRON_SECRET', '')
         if not secret:
             return Response({'error': 'CRON_SECRET not configured'}, status=500)
 
-        auth = request.META.get('HTTP_AUTHORIZATION', '')
-        if auth != f'Bearer {secret}':
+        provided = (
+            request.query_params.get('secret')
+            or request.META.get('HTTP_AUTHORIZATION', '').removeprefix('Bearer ').strip()
+        )
+        if provided != secret:
             return Response({'error': 'unauthorized'}, status=status.HTTP_403_FORBIDDEN)
 
-        task = request.data.get('task', '')
+        # task can come from query param or body
+        task = request.query_params.get('task') or request.data.get('task', '')
         if task not in SUPPORTED_TASKS:
             return Response(
                 {'error': f'unknown task; supported: {sorted(SUPPORTED_TASKS)}'},
