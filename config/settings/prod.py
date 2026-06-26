@@ -76,10 +76,10 @@ CELERY_TIMEZONE          = 'UTC'
 
 # ── Storage: Cloudflare R2 ────────────────────────────────────────────────────
 DEFAULT_FILE_STORAGE    = 'apps.core.storage.r2.R2Storage'
-AWS_ACCESS_KEY_ID       = config('R2_ACCESS_KEY_ID')
-AWS_SECRET_ACCESS_KEY   = config('R2_SECRET_ACCESS_KEY')
-AWS_STORAGE_BUCKET_NAME = config('R2_BUCKET_NAME')
-AWS_S3_ENDPOINT_URL     = config('R2_ENDPOINT_URL')
+AWS_ACCESS_KEY_ID       = config('R2_ACCESS_KEY_ID',       default='')
+AWS_SECRET_ACCESS_KEY   = config('R2_SECRET_ACCESS_KEY',   default='')
+AWS_STORAGE_BUCKET_NAME = config('R2_BUCKET_NAME',         default='')
+AWS_S3_ENDPOINT_URL     = config('R2_ENDPOINT_URL',        default='')
 AWS_S3_REGION_NAME      = 'auto'
 AWS_DEFAULT_ACL         = None
 AWS_S3_FILE_OVERWRITE   = False
@@ -100,7 +100,7 @@ EMAIL_HOST          = 'smtp.resend.com'
 EMAIL_PORT          = 587
 EMAIL_USE_TLS       = True
 EMAIL_HOST_USER     = 'resend'
-EMAIL_HOST_PASSWORD = config('RESEND_API_KEY')
+EMAIL_HOST_PASSWORD = config('RESEND_API_KEY', default='')
 DEFAULT_FROM_EMAIL  = config('DEFAULT_FROM_EMAIL', default='Filesterr <noreply@filesterr.com>')
 
 # ── Security ──────────────────────────────────────────────────────────────────
