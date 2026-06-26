@@ -9,6 +9,7 @@ services:
       python manage.py collectstatic --noinput --settings=config.settings.prod &&
       python manage.py migrate --settings=config.settings.prod
     startCommand: >
+      python manage.py collectstatic --noinput --settings=config.settings.prod &&
       gunicorn config.wsgi:application
       --workers 2
       --worker-class sync
