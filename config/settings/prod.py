@@ -11,10 +11,10 @@ from .base import *
 
 DEBUG = False
 
-ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='').split(',')
+ALLOWED_HOSTS = [h.strip() for h in config('ALLOWED_HOSTS', default='').split(',') if h.strip()]
 
 # Render, Netlify'ın proxy'si üzerinden gelir — origin header'ı güven
-CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default='').split(',')
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in config('CSRF_TRUSTED_ORIGINS', default='').split(',') if o.strip()]
 
 # ── Database: Supabase (PostgreSQL) ───────────────────────────────────────────
 # Supabase → Project Settings → Database → Connection string (URI)
