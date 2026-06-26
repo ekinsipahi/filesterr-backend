@@ -86,10 +86,23 @@ AWS_S3_FILE_OVERWRITE   = False
 AWS_QUERYSTRING_AUTH    = True
 AWS_S3_SIGNATURE_VERSION = 's3v4'
 
-# ── Static files: WhiteNoise (Render'da harici statik sunucu yoktur) ──────────
-MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
-# CompressedStaticFilesStorage (manifest değil) — manifest sürümü staticfiles.json
-# gerektirdiğinden collectstatic hata verirse admin CSS tamamen kırılır.
+# ── Middleware (WhiteNoise inject — insert() unreliable, explicit list) ───────
+MIDDLEWARE = [
+    'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
+    'django.contrib.sessions.middleware.SessionMiddleware',
+    'django.middleware.common.CommonMiddleware',
+    'django.middleware.csrf.CsrfViewMiddleware',
+    'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'django.contrib.messages.middleware.MessageMiddleware',
+    'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'apps.core.middleware.request_context.RequestContextMiddleware',
+    'apps.core.middleware.fingerprint.FingerprintMiddleware',
+    'apps.core.middleware.abuse.AbusePreventionMiddleware',
+]
+
+# ── Static files: WhiteNoise ──────────────────────────────────────────────────
 STATICFILES_STORAGE = 'whitenoise.storage.CompressedStaticFilesStorage'
 STATIC_URL  = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
@@ -104,7 +117,7 @@ EMAIL_HOST_PASSWORD = config('RESEND_API_KEY', default='')
 DEFAULT_FROM_EMAIL  = config('DEFAULT_FROM_EMAIL', default='Filesterr <noreply@filesterr.com>')
 
 # ── Security ──────────────────────────────────────────────────────────────────
-SECURE_SSL_REDIRECT            = True
+SECURE_SSL_REDIRECT            = config('SECURE_SSL_REDIRECT', default=True, cast=bool)
 SESSION_COOKIE_SECURE          = True
 CSRF_COOKIE_SECURE             = True
 SECURE_HSTS_SECONDS            = 31536000
