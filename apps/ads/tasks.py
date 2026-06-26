@@ -156,33 +156,38 @@ def _apply_cpms(network_name: str, zone_cpms: dict[str, float], day: date):
 def _pull_adsterra(date_str: str) -> dict[str, float]:
     """
     Adsterra Publisher Stats API.
-    Docs: https://docs.adsterra.com/publisher-api/statistics
-    Returns {zone_id: cpm_usd}
+    Base: https://api3.adsterratools.com/publisher
+    Auth: X-API-Key header
+    Group by placement to get per-placement CPM.
+    Returns {placement_id: cpm_usd}
     """
     api_key = getattr(settings, 'AD_STATS_ADSTERRA_KEY', '')
     if not api_key:
         return {}
 
     resp = requests.get(
-        'https://api3.adsterra.com/v3/publisher/statistic',
-        headers={'Authorization': f'Bearer {api_key}'},
+        'https://api3.adsterratools.com/publisher/stats.json',
+        headers={'X-API-Key': api_key},
         params={
-            'dateFrom':    date_str,
-            'dateTo':      date_str,
-            'groupBy[]':   'zone',
+            'start_date':  date_str,
+            'finish_date': date_str,
+            'group_by':    'placement',
         },
         timeout=15,
     )
     resp.raise_for_status()
-    rows = resp.json().get('data', [])
+    rows = resp.json().get('items', [])
 
     result = {}
     for row in rows:
-        zone_id = str(row.get('zoneId') or row.get('zone_id', ''))
-        revenue = float(row.get('revenue', 0) or 0)
-        imps    = int(row.get('impressions', 0) or 0)
-        if zone_id and imps > 0:
-            result[zone_id] = (revenue / imps) * 1000  # → CPM USD
+        placement_id = str(row.get('placement', ''))
+        cpm  = row.get('cpm')
+        imps = int(row.get('impression', 0) or 0)
+        if placement_id and cpm is not None and imps > 0:
+            try:
+                result[placement_id] = float(cpm)
+            except (TypeError, ValueError):
+                pass
     return result
 
 
@@ -328,7 +333,9 @@ def _pull_exoclick(date_str: str) -> dict[str, float]:
 def _pull_hilltopads(date_str: str) -> dict[str, float]:
     """
     HillTopAds Publisher Stats API.
-    Docs: https://api.hilltopads.com/publisher/listStats
+    GET https://api.hilltopads.com/publisher/listStats?key=...&date=...&group=zoneId
+    Auth: key query param.
+    Response: {"result": [...rows...]} — result is a list, no status field.
     Returns {zone_id: cpm_usd}
     """
     api_key = getattr(settings, 'AD_STATS_HILLTOPADS_KEY', '')
@@ -346,18 +353,32 @@ def _pull_hilltopads(date_str: str) -> dict[str, float]:
     )
     resp.raise_for_status()
     data = resp.json()
-    if data.get('status') != 'success':
-        logger.warning('HillTopAds stats error: %s', data.get('message', ''))
+    # API returns {"result": [...]} — no status field
+    if isinstance(data, dict) and 'error' in data:
+        logger.warning('HillTopAds stats error: %s', data.get('error', ''))
         return {}
 
-    result = {}
-    for zone_id, stats in data.get('result', {}).items():
-        cpm = stats.get('cpm')
-        if cpm is not None:
-            try:
-                result[str(zone_id)] = float(cpm)
-            except (TypeError, ValueError):
-                pass
+    result      = {}
+    result_data = data.get('result', {})
+
+    # API may return a list of rows or a dict keyed by zone_id
+    if isinstance(result_data, list):
+        for row in result_data:
+            zone_id = str(row.get('zoneId') or row.get('zone_id') or row.get('id', ''))
+            cpm     = row.get('cpm') or row.get('eCpm') or row.get('ecpm')
+            if zone_id and cpm is not None:
+                try:
+                    result[zone_id] = float(cpm)
+                except (TypeError, ValueError):
+                    pass
+    else:
+        for zone_id, stats in result_data.items():
+            cpm = stats.get('cpm')
+            if cpm is not None:
+                try:
+                    result[str(zone_id)] = float(cpm)
+                except (TypeError, ValueError):
+                    pass
     return result
 
 

@@ -1,0 +1,224 @@
+"""
+Paddle Billing webhook handler.
+
+Signature verification:
+  Header: Paddle-Signature: ts=<timestamp>;h1=<hex>
+  Signed string: "{ts}:{raw_body}"
+  Algorithm: HMAC-SHA256 with PADDLE_WEBHOOK_SECRET
+"""
+import hashlib
+import hmac
+import logging
+from datetime import datetime, timezone as dt_tz
+
+from django.conf import settings
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+VALID_PLANS = {'premium', 'pro', 'promax'}
+
+
+# ── Signature ─────────────────────────────────────────────────────────────────
+
+def verify_signature(raw_body: bytes, signature_header: str) -> bool:
+    secret = getattr(settings, 'PADDLE_WEBHOOK_SECRET', '')
+    if not secret:
+        logger.warning('PADDLE_WEBHOOK_SECRET not set — skipping signature check')
+        return True
+
+    try:
+        parts = dict(part.split('=', 1) for part in signature_header.split(';'))
+        ts = parts.get('ts', '')
+        h1 = parts.get('h1', '')
+        if not ts or not h1:
+            logger.warning('Paddle-Signature header malformed: %s', signature_header)
+            return False
+
+        signed = f'{ts}:{raw_body.decode()}'
+        expected = hmac.new(
+            secret.encode(),
+            signed.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(expected, h1)
+    except Exception:
+        logger.exception('Paddle signature verification error')
+        return False
+
+
+# ── Dispatcher ─────────────────────────────────────────────────────────────────
+
+def handle_event(payload: dict):
+    event_type = payload.get('event_type', '')
+    data = payload.get('data', {})
+
+    dispatch = {
+        'subscription.created':  _on_subscription_created,
+        'subscription.updated':  _on_subscription_updated,
+        'subscription.canceled': _on_subscription_canceled,
+        'transaction.completed': _on_transaction_completed,
+    }
+
+    handler = dispatch.get(event_type)
+    if handler:
+        try:
+            handler(data)
+        except Exception:
+            logger.exception('Paddle event handler failed for event_type=%s', event_type)
+            raise
+    else:
+        logger.debug('Paddle: unhandled event_type=%s', event_type)
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _get_user(custom_data: dict):
+    from apps.users.models import User
+    user_id = (custom_data or {}).get('user_id')
+    if not user_id:
+        logger.warning('Paddle webhook: missing user_id in custom_data')
+        return None
+    try:
+        return User.objects.get(pk=user_id)
+    except User.DoesNotExist:
+        logger.warning('Paddle webhook: user_id=%s not found', user_id)
+        return None
+
+
+def _period_end(data: dict):
+    """Return billing period end as aware datetime, or None."""
+    period = data.get('current_billing_period') or {}
+    ends_at = period.get('ends_at', '')
+    if ends_at:
+        try:
+            return datetime.fromisoformat(ends_at.replace('Z', '+00:00'))
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
+def _activate(user, plan: str, billing: str, provider_id: str, expires_at=None):
+    from datetime import timedelta
+
+    now = timezone.now()
+    if expires_at is None:
+        expires_at = now + timedelta(days=395 if billing == 'annual' else 31)
+
+    user.plan            = plan
+    user.plan_expires_at = expires_at
+    user.payment_method  = 'stripe'
+    user.save(update_fields=['plan', 'plan_expires_at', 'payment_method'])
+
+    logger.info(
+        'Paddle plan activated: user=%s plan=%s billing=%s expires=%s id=%s',
+        user.pk, plan, billing, expires_at, provider_id,
+    )
+    _log_payment(user, plan, billing, provider_id)
+
+
+def _downgrade(user, provider_id: str, reason: str):
+    from apps.users.models import User
+    user.plan            = User.Plan.FREE
+    user.plan_expires_at = None
+    user.payment_method  = None
+    user.save(update_fields=['plan', 'plan_expires_at', 'payment_method'])
+    logger.info('Paddle downgrade: user=%s reason=%s id=%s', user.pk, reason, provider_id)
+
+
+def _log_payment(user, plan: str, billing: str, provider_id: str):
+    """Audit trail — reuses the existing Payment model with provider='paddle'."""
+    from .models import Payment
+
+    PRICES = {
+        'premium': {'monthly': 4.99,  'annual': 47.88},
+        'pro':     {'monthly': 9.99,  'annual': 95.88},
+        'promax':  {'monthly': 19.99, 'annual': 191.88},
+    }
+    amount = PRICES.get(plan, {}).get(billing, 0.0)
+
+    Payment.objects.create(
+        user           = user,
+        plan           = plan,
+        billing_period = billing,
+        amount_usd     = amount,
+        provider       = 'paddle',
+        provider_pay_id = provider_id,
+        status         = Payment.Status.FINISHED,
+        activated_at   = timezone.now(),
+    )
+
+
+# ── Event handlers ────────────────────────────────────────────────────────────
+
+def _on_subscription_created(data: dict):
+    sub_id      = data.get('id', '')
+    custom_data = data.get('custom_data') or {}
+    sub_status  = data.get('status', '')
+
+    if sub_status not in ('active', 'trialing'):
+        logger.info('Paddle subscription.created: ignored status=%s', sub_status)
+        return
+
+    user = _get_user(custom_data)
+    if not user:
+        return
+
+    plan    = custom_data.get('plan', '')
+    billing = custom_data.get('billing', 'monthly')
+    if plan not in VALID_PLANS:
+        logger.warning('Paddle subscription.created: invalid plan=%s', plan)
+        return
+
+    _activate(user, plan, billing, sub_id, _period_end(data))
+
+
+def _on_subscription_updated(data: dict):
+    sub_id      = data.get('id', '')
+    custom_data = data.get('custom_data') or {}
+    sub_status  = data.get('status', '')
+
+    user = _get_user(custom_data)
+    if not user:
+        return
+
+    if sub_status in ('active', 'trialing'):
+        plan    = custom_data.get('plan', '')
+        billing = custom_data.get('billing', 'monthly')
+        if plan not in VALID_PLANS:
+            return
+        _activate(user, plan, billing, sub_id, _period_end(data))
+
+    elif sub_status in ('canceled', 'paused', 'past_due'):
+        _downgrade(user, sub_id, sub_status)
+
+
+def _on_subscription_canceled(data: dict):
+    sub_id      = data.get('id', '')
+    custom_data = data.get('custom_data') or {}
+
+    user = _get_user(custom_data)
+    if not user:
+        return
+
+    _downgrade(user, sub_id, 'canceled')
+
+
+def _on_transaction_completed(data: dict):
+    # Subscription renewals are already handled via subscription.updated — skip them
+    if data.get('subscription_id'):
+        return
+
+    custom_data = data.get('custom_data') or {}
+    txn_id      = data.get('id', '')
+
+    user = _get_user(custom_data)
+    if not user:
+        return
+
+    plan    = custom_data.get('plan', '')
+    billing = custom_data.get('billing', 'monthly')
+    if plan not in VALID_PLANS:
+        return
+
+    _activate(user, plan, billing, txn_id)

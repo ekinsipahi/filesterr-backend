@@ -1,3 +1,4 @@
+import json
 import logging
 
 from rest_framework import permissions, status
@@ -5,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.payments.services import NOWPaymentsService
+from apps.payments import paddle as paddle_handler
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +73,36 @@ class PaymentWebhookView(APIView):
         ok = NOWPaymentsService.handle_ipn(raw_body=raw, sig_header=sig, ip_address=ip or None)
         if not ok:
             return Response(status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_200_OK)
+
+
+class PaddleWebhookView(APIView):
+    """
+    POST /api/v1/payments/paddle/webhook/
+    Called by Paddle Billing. Verifies HMAC-SHA256 signature, activates/deactivates plans.
+    """
+    authentication_classes = []
+    permission_classes     = [permissions.AllowAny]
+
+    def post(self, request):
+        raw = request.body
+        sig = request.META.get('HTTP_PADDLE_SIGNATURE', '')
+
+        if not paddle_handler.verify_signature(raw, sig):
+            logger.warning('Paddle webhook: invalid signature')
+            return Response({'error': 'invalid signature'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            payload = json.loads(raw)
+        except (ValueError, TypeError):
+            return Response({'error': 'invalid JSON'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            paddle_handler.handle_event(payload)
+        except Exception:
+            logger.exception('Paddle webhook: event handler raised')
+            return Response(status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
         return Response(status=status.HTTP_200_OK)
 
 

@@ -112,6 +112,9 @@ EMAIL_BACKEND  = 'apps.core.email_backend.ResendEmailBackend'
 RESEND_API_KEY = config('RESEND_API_KEY', default='')
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='Filesterr <noreply@filesterr.com>')
 
+# ── Paddle Billing ────────────────────────────────────────────────────────────
+PADDLE_WEBHOOK_SECRET = config('PADDLE_WEBHOOK_SECRET', default='')
+
 # ── Security ──────────────────────────────────────────────────────────────────
 SECURE_SSL_REDIRECT            = config('SECURE_SSL_REDIRECT', default=True, cast=bool)
 SESSION_COOKIE_SECURE          = True
