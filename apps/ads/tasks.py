@@ -6,7 +6,7 @@ Celery tasks for the ads app.
                          and retroactively update AdImpression rewards
 """
 import logging
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone as dt_tz
 
 import requests
 from celery import shared_task
@@ -90,7 +90,7 @@ def _apply_cpms(network_name: str, zone_cpms: dict[str, float], day: date):
     if not slot_to_cpm:
         return
 
-    start = timezone.datetime.combine(day, timezone.datetime.min.time(), tzinfo=timezone.utc)
+    start = timezone.datetime.combine(day, timezone.datetime.min.time(), tzinfo=dt_tz.utc)
     end   = start + timedelta(days=1)
 
     imps = list(AdImpression.objects.filter(
@@ -310,6 +310,9 @@ def _pull_exoclick(date_str: str) -> dict[str, float]:
         },
         timeout=15,
     )
+    if resp.status_code == 404:
+        logger.warning('ExoClick stats API returned 404 — check endpoint or API key')
+        return {}
     resp.raise_for_status()
     data = resp.json()
 
@@ -373,6 +376,11 @@ def _pull_hilltopads(date_str: str) -> dict[str, float]:
                     pass
     else:
         for zone_id, stats in result_data.items():
+            # stats may be a dict or a list of dicts
+            if isinstance(stats, list):
+                stats = stats[0] if stats else {}
+            if not isinstance(stats, dict):
+                continue
             cpm = stats.get('cpm')
             if cpm is not None:
                 try:
