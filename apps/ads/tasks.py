@@ -11,6 +11,7 @@ from datetime import date, timedelta, timezone as dt_tz
 import requests
 from celery import shared_task
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 from .bandit import sampler
@@ -355,6 +356,9 @@ def _pull_hilltopads(date_str: str) -> dict[str, float]:
         timeout=15,
     )
     resp.raise_for_status()
+    if not resp.text.strip():
+        logger.warning('HillTopAds returned empty response for %s', date_str)
+        return {}
     data = resp.json()
     # API returns {"result": [...]} — no status field
     if isinstance(data, dict) and 'error' in data:
