@@ -14,7 +14,7 @@ has its own AdNetworkStats rows keyed by (network_id, segment). A new network
 starts from a fresh alpha=1 / beta=1 prior and competes independently.
 ────────────────────────────────────────────────────────────────────────────────
 
-Active networks (4):   adsterra, hilltopads, exoclick, adcash
+Active networks (3):   adsterra, hilltopads, exoclick
 Inactive — no API:     monetag
 Inactive — pending:    admaven
 
@@ -27,13 +27,14 @@ Adcash notes:
 """
 
 # ── Slot → competing networks ─────────────────────────────────────────────────
+# adcash removed — aclib.js fails with URL error until domain is approved in Adcash dashboard
 SLOT_NETWORKS: dict[str, list[str]] = {
-    'popunder':      ['adsterra', 'hilltopads', 'exoclick', 'adcash'],
-    'inpage_push':   ['adsterra', 'hilltopads', 'exoclick', 'adcash'],
-    'banner_728x90': ['adsterra', 'exoclick', 'adcash'],
-    'banner_300x250':['adsterra', 'hilltopads', 'exoclick', 'adcash'],
-    'banner_mobile': ['adsterra', 'exoclick', 'adcash'],
-    'native':        ['adsterra', 'exoclick', 'adcash'],
+    'popunder':      ['adsterra', 'hilltopads', 'exoclick'],
+    'inpage_push':   ['adsterra', 'hilltopads', 'exoclick'],
+    'banner_728x90': ['adsterra', 'exoclick'],
+    'banner_300x250':['adsterra', 'hilltopads', 'exoclick'],
+    'banner_mobile': ['adsterra', 'exoclick'],
+    'native':        ['adsterra', 'exoclick'],
 }
 
 # ── Zone configs per (network, slot) ─────────────────────────────────────────
