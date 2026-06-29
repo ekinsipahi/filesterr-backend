@@ -84,14 +84,14 @@ class FileListSerializer(serializers.ModelSerializer):
         return _fmt_size(obj.size)
 
     def get_delete_at(self, obj):
-        if obj.expires_at:
-            return obj.expires_at
         plan = 'anonymous' if obj.is_anonymous else getattr(obj.owner, 'plan', 'free') if obj.owner_id else 'free'
         cfg = settings.PLAN_CONFIG.get(plan, {})
         retention_days = cfg.get('retention_days')
-        if retention_days:
-            return obj.created_at + timedelta(days=retention_days)
-        return None
+        if not retention_days:
+            return None  # paid plan = unlimited retention
+        if obj.expires_at:
+            return obj.expires_at
+        return obj.created_at + timedelta(days=retention_days)
 
 
 class ClaimFilesSerializer(serializers.Serializer):
