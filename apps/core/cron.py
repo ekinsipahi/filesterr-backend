@@ -6,14 +6,15 @@ Headers: Authorization: Bearer <CRON_SECRET>
 Body:    {"task": "<task_name>"}
 
 Desteklenen task'lar:
-  pull_ad_stats          — saatlik, ad CPM verisini çeker
-  decay_bandit_params    — günlük, bandit param'larını yumuşatır
-  cleanup_expired_files  — saatlik, süresi dolmuş dosyaları siler
-  send_expiry_reminders  — günlük, yaklaşan son gün bildirimlerini gönderir
+  daily_maintenance      — SIRAYLA: cleanup_expired_files → purge_orphaned_r2 →
+                           send_expiry_reminders  (tek cron hit'i bunu çağırır)
+  cleanup_expired_files  — süresi dolmuş dosyaları siler (tek tek tetiklenebilir)
+  purge_orphaned_r2      — R2'de kalıp DB'de canlı kaydı olmayan dosyaları siler
+  send_expiry_reminders  — yaklaşan son gün bildirimlerini gönderir
+  pull_ad_stats / decay_bandit_params — KULLANILMIYOR (cron'a eklenmeyecek)
 
-Dış cron servisleri (cron-job.org, GitHub Actions, UptimeRobot):
-  Her saat:  pull_ad_stats + cleanup_expired_files
-  Her gün:   decay_bandit_params + send_expiry_reminders
+Dış cron servisi (cron-job.org):
+  Günde 1 kez:  POST /api/v1/cron/?secret=<CRON_SECRET>&task=daily_maintenance
 """
 import logging
 
@@ -25,11 +26,17 @@ from rest_framework import permissions, status
 logger = logging.getLogger(__name__)
 
 SUPPORTED_TASKS = {
+    'daily_maintenance',
+    'cleanup_expired_files',
+    'purge_orphaned_r2',
+    'send_expiry_reminders',
+    # ads tasks kept callable but no longer scheduled
     'pull_ad_stats',
     'decay_bandit_params',
-    'cleanup_expired_files',
-    'send_expiry_reminders',
 }
+
+# daily_maintenance bunları bu sırayla çalıştırır
+DAILY_CHAIN = ('cleanup_expired_files', 'purge_orphaned_r2', 'send_expiry_reminders')
 
 
 class CronTriggerView(APIView):
@@ -59,26 +66,39 @@ class CronTriggerView(APIView):
             )
 
         try:
-            _run_task(task)
-            return Response({'ok': True, 'task': task})
+            results = _run_task(task)
+            return Response({'ok': True, 'task': task, 'results': results})
         except Exception as exc:
             logger.exception('Cron task %s failed', task)
             return Response({'error': str(exc)}, status=500)
 
 
-def _run_task(task: str):
+def _run_single(task: str):
     if task == 'pull_ad_stats':
         from apps.ads.tasks import pull_ad_stats
         pull_ad_stats()
-
     elif task == 'decay_bandit_params':
         from apps.ads.bandit import sampler
         sampler.decay_all()
-
-    elif task == 'cleanup_expired_files':
+    else:
+        # management commands: cleanup_expired_files, purge_orphaned_r2, send_expiry_reminders
         from django.core.management import call_command
-        call_command('cleanup_expired_files')
+        call_command(task)
 
-    elif task == 'send_expiry_reminders':
-        from django.core.management import call_command
-        call_command('send_expiry_reminders')
+
+def _run_task(task: str) -> dict:
+    """Returns per-step results. daily_maintenance runs the chain in order,
+    isolating each step so one failure doesn't block the rest."""
+    if task == 'daily_maintenance':
+        results = {}
+        for step in DAILY_CHAIN:
+            try:
+                _run_single(step)
+                results[step] = 'ok'
+            except Exception as exc:
+                logger.exception('daily_maintenance step %s failed', step)
+                results[step] = f'error: {exc}'
+        return results
+
+    _run_single(task)
+    return {task: 'ok'}
