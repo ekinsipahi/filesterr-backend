@@ -64,12 +64,21 @@ class Command(BaseCommand):
         )
         self.stdout.write(f'{len(valid)} live storage keys in DB · bucket={bucket} · prefix={prefix!r}')
 
-        paginator = client.get_paginator('list_objects_v2')
+        # Manual pagination without a Prefix param — Cloudflare R2's ListObjectsV2
+        # can error (NoSuchKey) with the boto3 paginator / Prefix, so we list the
+        # bucket and filter by prefix client-side.
         batch, scanned, orphans, deleted, freed = [], 0, 0, 0, 0
+        token = None
+        while True:
+            kwargs = {'Bucket': bucket, 'MaxKeys': 1000}
+            if token:
+                kwargs['ContinuationToken'] = token
+            resp = client.list_objects_v2(**kwargs)
 
-        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
-            for obj in page.get('Contents', []):
+            for obj in resp.get('Contents', []):
                 key, size = obj['Key'], obj.get('Size', 0)
+                if prefix and not key.startswith(prefix):
+                    continue
                 scanned += 1
                 if key in valid:
                     continue
@@ -82,6 +91,11 @@ class Command(BaseCommand):
                 if len(batch) == 1000:          # S3/R2 delete_objects caps at 1000
                     deleted += self._delete(client, bucket, batch)
                     batch = []
+
+            if resp.get('IsTruncated'):
+                token = resp.get('NextContinuationToken')
+            else:
+                break
 
         if batch and not dry:
             deleted += self._delete(client, bucket, batch)
