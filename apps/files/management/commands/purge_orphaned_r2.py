@@ -17,9 +17,9 @@ Options:
     --prefix uploads/   only scan keys under this prefix (default: uploads/)
     --dry-run           list orphans without deleting
 """
-from django.core.files.storage import default_storage
 from django.core.management.base import BaseCommand, CommandError
 
+from apps.core.storage.r2 import R2Storage
 from apps.files.models import File
 
 
@@ -44,14 +44,16 @@ class Command(BaseCommand):
         dry    = opts['dry_run']
         prefix = opts['prefix']
 
-        storage = default_storage
-        if not hasattr(storage, 'bucket_name') or not hasattr(storage, 'connection'):
+        # Target R2 directly (independent of DEFAULT_FILE_STORAGE resolution).
+        storage = R2Storage()
+        bucket = getattr(storage, 'bucket_name', '') or ''
+        if not bucket:
             raise CommandError(
-                'default_storage is not an S3/R2 backend (got %s). Run with prod settings.'
-                % type(storage).__name__
+                'R2 is not configured in the active settings (empty bucket).\n'
+                'Run with prod settings, e.g.:\n'
+                '  DJANGO_SETTINGS_MODULE=config.settings.prod python manage.py purge_orphaned_r2 --dry-run'
             )
         client = storage.connection.meta.client
-        bucket = storage.bucket_name
 
         # Keys that must be KEPT — referenced by a File that is not DELETED.
         valid = set(
