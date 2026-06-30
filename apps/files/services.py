@@ -74,10 +74,15 @@ def claim_anon_files(user, visitor_id: str = '', fp_hash: str = '') -> int:
         return 0
 
 
-def delete_file_from_backend(file_obj) -> None:
+def delete_file_from_backend(file_obj) -> bool:
     """
     Delete the physical file from R2 (or legacy MediaFire for old records).
-    Never raises — errors are logged but never block an HTTP response.
+    Never raises — returns True if the object was deleted from storage, False on error.
+
+    NOTE: we do NOT guard the R2 delete with exists() — on Cloudflare R2 head_object
+    can return 404/False for objects that are actually present, which silently skipped
+    the delete and orphaned files in the bucket. delete() is idempotent on S3/R2, so we
+    call it unconditionally.
     """
     try:
         if file_obj.storage_backend == 'mediafire':
@@ -89,9 +94,13 @@ def delete_file_from_backend(file_obj) -> None:
                 MediaFireAccount.objects.filter(pk=file_obj.mediafire_account_id).update(
                     used_bytes=F('used_bytes') - max(0, file_obj.size)
                 )
+            return True
         else:
-            if file_obj.storage_key and default_storage.exists(file_obj.storage_key):
+            if file_obj.storage_key:
                 default_storage.delete(file_obj.storage_key)
+                logger.info('Deleted from R2: %s (file=%s)', file_obj.storage_key, file_obj.pk)
+            return True
     except Exception:
         logger.exception('delete_file_from_backend failed for file %s (backend=%s)',
                          file_obj.pk, file_obj.storage_backend)
+        return False

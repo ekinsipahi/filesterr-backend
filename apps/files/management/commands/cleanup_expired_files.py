@@ -52,11 +52,12 @@ class Command(BaseCommand):
                         f'(id={file_obj.id}, backend={file_obj.storage_backend})'
                     )
                     continue
-                try:
-                    delete_file_from_backend(file_obj)
+                # Only mark the DB row deleted if the object actually left storage —
+                # otherwise keep it so the next run retries (no orphaned R2 objects).
+                if delete_file_from_backend(file_obj):
                     deleted_pks.append(file_obj.pk)
-                except Exception as e:
-                    self.stderr.write(f'  storage delete failed for {file_obj.id}: {e}')
+                else:
+                    self.stderr.write(f'  storage delete failed for {file_obj.id} — keeping DB row for retry')
                     total_errors += 1
 
                 # Batch DB status updates every 200 rows
