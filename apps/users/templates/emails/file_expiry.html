@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Your Filesterr files will be deleted soon</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:40px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;">
+
+          <!-- Logo -->
+          <tr>
+            <td align="center" style="padding-bottom:28px;">
+              <table cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="background:#22a366;border-radius:12px;width:40px;height:40px;text-align:center;vertical-align:middle;">
+                    <span style="color:#fff;font-size:20px;font-weight:900;line-height:40px;">F</span>
+                  </td>
+                  <td style="padding-left:10px;vertical-align:middle;">
+                    <span style="font-size:20px;font-weight:800;color:#18181b;letter-spacing:-0.5px;">Filesterr</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Card -->
+          <tr>
+            <td style="background:#fff;border-radius:16px;padding:36px 32px;box-shadow:0 1px 3px rgba(0,0,0,.08);">
+
+              <!-- Icon -->
+              <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+                <tr>
+                  <td align="center">
+                    <div style="display:inline-block;background:#fff7ed;border-radius:50%;width:56px;height:56px;line-height:56px;text-align:center;font-size:28px;">⏳</div>
+                  </td>
+                </tr>
+              </table>
+
+              <h1 style="margin:0 0 8px;font-size:22px;font-weight:800;color:#18181b;text-align:center;">
+                {% if file_count == 1 %}Your file will be deleted in 24 hours{% else %}{{ file_count }} of your files will be deleted in 24 hours{% endif %}
+              </h1>
+              <p style="margin:0 0 24px;font-size:15px;line-height:1.6;color:#52525b;text-align:center;">
+                On the <strong>Free plan</strong>, files are kept for <strong>{{ retention_days }} days</strong>.
+                The following {% if file_count == 1 %}file is{% else %}files are{% endif %} about to reach that limit and will be
+                <strong>permanently deleted</strong> around <strong>{{ expires_str }}</strong>.
+              </p>
+
+              <!-- File list -->
+              <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;border:1px solid #f4f4f5;border-radius:12px;overflow:hidden;">
+                {% for f in files %}
+                <tr>
+                  <td style="padding:12px 16px;border-bottom:1px solid #f4f4f5;">
+                    <span style="font-size:14px;font-weight:600;color:#18181b;">{{ f.name }}</span>
+                    <span style="font-size:12px;color:#a1a1aa;float:right;">{{ f.size }}</span>
+                  </td>
+                </tr>
+                {% endfor %}
+                {% if more_count %}
+                <tr>
+                  <td style="padding:10px 16px;text-align:center;font-size:12px;color:#a1a1aa;">
+                    + {{ more_count }} more
+                  </td>
+                </tr>
+                {% endif %}
+              </table>
+
+              <!-- CTA -->
+              <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;">
+                <tr>
+                  <td align="center">
+                    <a href="{{ upgrade_url }}" style="display:inline-block;background:#22a366;color:#fff;font-size:15px;font-weight:700;text-decoration:none;padding:14px 32px;border-radius:12px;">
+                      Keep my files — upgrade to Premium
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0;font-size:13px;line-height:1.6;color:#71717a;text-align:center;">
+                Premium keeps your files <strong>forever</strong> — no more auto-delete.
+                Or simply <a href="{{ dashboard_url }}" style="color:#22a366;text-decoration:none;">download them</a> before they're gone.
+              </p>
+
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:24px 8px;text-align:center;">
+              <p style="margin:0;font-size:12px;color:#a1a1aa;line-height:1.6;">
+                You're receiving this because you have files on Filesterr's Free plan.<br>
+                © {{ year }} Filesterr · <a href="{{ frontend_url }}" style="color:#a1a1aa;">filesterr.com</a>
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

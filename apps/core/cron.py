@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_TASKS = {
     'daily_maintenance',
+    'send_file_expiry_reminders',
     'cleanup_expired_files',
     'purge_orphaned_r2',
     'send_expiry_reminders',
@@ -35,8 +36,14 @@ SUPPORTED_TASKS = {
     'decay_bandit_params',
 }
 
-# daily_maintenance bunları bu sırayla çalıştırır
-DAILY_CHAIN = ('cleanup_expired_files', 'purge_orphaned_r2', 'send_expiry_reminders')
+# daily_maintenance bunları bu sırayla çalıştırır:
+# önce yarın silinecek dosyalar için hatırlatma, sonra temizlik, orphan purge, abonelik hatırlatması
+DAILY_CHAIN = (
+    'send_file_expiry_reminders',
+    'cleanup_expired_files',
+    'purge_orphaned_r2',
+    'send_expiry_reminders',
+)
 
 
 class CronTriggerView(APIView):

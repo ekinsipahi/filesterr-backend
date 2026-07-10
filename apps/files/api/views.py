@@ -578,13 +578,20 @@ class ClaimFilesView(APIView):
                 status=status.HTTP_507_INSUFFICIENT_STORAGE,
             )
 
-        # Claim files + link fingerprints to user account
-        now     = timezone.now()
+        # Claim files + link fingerprints to user account.
+        # Reset retention to the owner's plan (forever for premium+) and clear
+        # the anonymous flag — otherwise the file keeps its 24 h anon expiry.
+        now            = timezone.now()
+        retention_days = plan_cfg.get('retention_days')
+        new_expires    = now + timedelta(days=retention_days) if retention_days else None
         claimed = File.objects.filter(
             fingerprint__in=fps,
             owner__isnull=True,
             status=File.Status.READY,
-        ).update(owner=request.user, status=File.Status.CLAIMED, claimed_at=now)
+        ).update(
+            owner=request.user, status=File.Status.CLAIMED, claimed_at=now,
+            is_anonymous=False, expires_at=new_expires,
+        )
 
         fps.filter(user__isnull=True).update(user=request.user)
 

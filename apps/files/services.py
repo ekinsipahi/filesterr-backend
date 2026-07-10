@@ -4,6 +4,7 @@ File storage services:
 """
 
 import logging
+from datetime import timedelta
 
 from django.conf import settings
 from django.core.files.storage import default_storage
@@ -58,12 +59,21 @@ def claim_anon_files(user, visitor_id: str = '', fp_hash: str = '') -> int:
             )
             return 0
 
-        now     = timezone.now()
+        now = timezone.now()
+        # New retention starts from claim time based on the owner's plan
+        # (forever for premium+, otherwise plan retention_days). Fixes files
+        # keeping the 24 h anonymous expiry after being claimed.
+        retention_days = plan_cfg.get('retention_days')
+        new_expires    = now + timedelta(days=retention_days) if retention_days else None
+
         claimed = File.objects.filter(
             fingerprint__in=fps,
             owner__isnull=True,
             status='ready',
-        ).update(owner=user, status='claimed', claimed_at=now)
+        ).update(
+            owner=user, status='claimed', claimed_at=now,
+            is_anonymous=False, expires_at=new_expires,
+        )
 
         fps.filter(user__isnull=True).update(user=user)
 
