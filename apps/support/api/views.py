@@ -3,7 +3,7 @@ from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.support.models import Ticket, TicketMessage
+from apps.support.models import Ticket, TicketMessage, notify_admin_new_ticket
 from .serializers import (
     CreateTicketSerializer,
     TicketDetailSerializer,
@@ -30,10 +30,11 @@ class MyTicketsView(APIView):
             subject=data['subject'].strip(),
             category=data['category'],
         )
-        TicketMessage.objects.create(
+        first = TicketMessage.objects.create(
             ticket=ticket, author=request.user,
             body=data['message'].strip(), is_staff=False,
         )
+        notify_admin_new_ticket(ticket, first)
         return Response(TicketDetailSerializer(ticket).data, status=status.HTTP_201_CREATED)
 
 

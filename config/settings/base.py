@@ -264,6 +264,11 @@ EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 DEFAULT_FROM_EMAIL  = config('DEFAULT_FROM_EMAIL',  default='noreply@filesterr.com')
 FRONTEND_URL        = config('FRONTEND_URL', default='http://localhost:3000')
 
+# Where new support-ticket notifications are sent
+SUPPORT_NOTIFY_EMAIL = config('SUPPORT_NOTIFY_EMAIL', default='ekinsipahi8@gmail.com')
+# Backend host that serves /admin (used for clickable links in notification emails)
+ADMIN_BASE_URL = config('ADMIN_BASE_URL', default='https://filesterr-backend.onrender.com')
+
 # ── Password reset ────────────────────────────────────────────────────────────
 PASSWORD_RESET_TTL = 3600   # 1 saat
 

@@ -71,6 +71,35 @@ def _on_ticket_message(sender, instance, created, **kwargs):
         Ticket.objects.filter(pk=ticket.pk).update(updated_at=now)
 
 
+def notify_admin_new_ticket(ticket, first_message):
+    """Email the support inbox when a new ticket is opened. Never raises."""
+    try:
+        from django.core.mail import send_mail
+        to = getattr(settings, 'SUPPORT_NOTIFY_EMAIL', '')
+        if not to:
+            return
+        admin_base = getattr(settings, 'ADMIN_BASE_URL', '').rstrip('/')
+        admin_link = f'{admin_base}/admin/support/ticket/{ticket.id}/change/' if admin_base \
+                     else f'(Django admin → Support → Tickets → {str(ticket.id)[:8]})'
+        user_email = getattr(ticket.user, 'email', '(unknown)')
+        send_mail(
+            subject=f'[Filesterr] New support ticket: {ticket.subject}',
+            message=(
+                f'A new ticket was opened on Filesterr.\n\n'
+                f'From:     {user_email}\n'
+                f'Category: {ticket.get_category_display()}\n'
+                f'Subject:  {ticket.subject}\n\n'
+                f'Message:\n{first_message.body}\n\n'
+                f'Open: {admin_link}'
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[to],
+            fail_silently=True,
+        )
+    except Exception:
+        logger.exception('admin new-ticket notification failed for ticket %s', ticket.pk)
+
+
 def _notify_user_of_reply(ticket, message):
     """Email the ticket owner when support replies. Never raises."""
     try:
