@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>You've got a reply from Filesterr Support</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:40px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;">
+
+          <!-- Logo -->
+          <tr>
+            <td align="center" style="padding-bottom:24px;">
+              <table cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="background:#22a366;border-radius:12px;width:40px;height:40px;text-align:center;vertical-align:middle;">
+                    <span style="color:#fff;font-size:20px;font-weight:900;line-height:40px;">F</span>
+                  </td>
+                  <td style="padding-left:10px;vertical-align:middle;">
+                    <span style="font-size:20px;font-weight:800;color:#18181b;letter-spacing:-0.5px;">Filesterr</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Card -->
+          <tr>
+            <td style="background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 4px 20px rgba(34,163,102,.12);">
+
+              <!-- Gradient hero -->
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td align="center" style="background:linear-gradient(135deg,#22a366 0%,#0ea5e9 100%);padding:40px 32px 34px;">
+                    <div style="font-size:44px;line-height:1;margin-bottom:10px;">🎉</div>
+                    <h1 style="margin:0;font-size:23px;font-weight:800;color:#ffffff;">You've got a reply!</h1>
+                    <p style="margin:6px 0 0;font-size:14px;color:rgba(255,255,255,.9);">Support just answered your ticket</p>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Body -->
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="padding:30px 32px;">
+                    <p style="margin:0 0 6px;font-size:12px;font-weight:700;color:#22a366;text-transform:uppercase;letter-spacing:.5px;">Your ticket</p>
+                    <p style="margin:0 0 20px;font-size:16px;font-weight:700;color:#18181b;">{{ subject }}</p>
+
+                    <!-- Reply bubble -->
+                    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f6fef9;border:1px solid #d1fae5;border-radius:14px;">
+                      <tr>
+                        <td style="padding:16px 18px;">
+                          <p style="margin:0 0 6px;font-size:12px;font-weight:700;color:#059669;">💬 Filesterr Support</p>
+                          <p style="margin:0;font-size:14px;line-height:1.65;color:#3f3f46;white-space:pre-wrap;">{{ reply_body }}</p>
+                        </td>
+                      </tr>
+                    </table>
+
+                    <!-- CTA -->
+                    <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:26px;">
+                      <tr>
+                        <td align="center">
+                          <a href="{{ ticket_url }}" style="display:inline-block;background:#22a366;color:#fff;font-size:15px;font-weight:700;text-decoration:none;padding:15px 40px;border-radius:12px;box-shadow:0 4px 14px rgba(34,163,102,.35);">
+                            View &amp; reply →
+                          </a>
+                        </td>
+                      </tr>
+                    </table>
+                    <p style="margin:14px 0 0;font-size:12px;color:#a1a1aa;text-align:center;">Just reply from your dashboard — we're on it. ⚡</p>
+                  </td>
+                </tr>
+              </table>
+
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:22px 8px;text-align:center;">
+              <p style="margin:0;font-size:12px;color:#a1a1aa;line-height:1.6;">
+                © {{ year }} Filesterr · <a href="{{ frontend_url }}" style="color:#a1a1aa;">filesterr.com</a>
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

@@ -101,22 +101,34 @@ def notify_admin_new_ticket(ticket, first_message):
 
 
 def _notify_user_of_reply(ticket, message):
-    """Email the ticket owner when support replies. Never raises."""
+    """Email the ticket owner when support replies (styled HTML via Resend). Never raises."""
     try:
+        from datetime import datetime
         from django.core.mail import send_mail
+        from django.template.loader import render_to_string
+
         email = getattr(ticket.user, 'email', '')
         if not email:
             return
-        frontend = getattr(settings, 'FRONTEND_URL', 'https://filesterr.com')
+        frontend   = getattr(settings, 'FRONTEND_URL', 'https://filesterr.com')
+        ticket_url = f'{frontend}/dashboard/support/{ticket.id}'
+
+        html = render_to_string('emails/ticket_reply.html', {
+            'subject':      ticket.subject,
+            'reply_body':   message.body,
+            'ticket_url':   ticket_url,
+            'frontend_url': frontend,
+            'year':         datetime.now().year,
+        })
         send_mail(
-            subject=f'Re: {ticket.subject} — Filesterr Support',
+            subject=f'🎉 Support replied to "{ticket.subject}" — Filesterr',
             message=(
                 f'Support replied to your ticket "{ticket.subject}":\n\n'
-                f'{message.body}\n\n'
-                f'View and reply: {frontend}/dashboard/support/{ticket.id}'
+                f'{message.body}\n\nView and reply: {ticket_url}'
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
+            html_message=html,
             fail_silently=True,
         )
     except Exception:
