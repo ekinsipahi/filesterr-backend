@@ -11,6 +11,7 @@ urlpatterns = [
     path('api/v1/cron/',      include('apps.core.cron_urls')),
     path('api/v1/ads/',       include('apps.ads.urls')),
     path('api/v1/payments/',  include('apps.payments.urls')),
+    path('api/v1/support/',   include('apps.support.urls')),
 ]
 
 if settings.DEBUG:

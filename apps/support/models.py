@@ -1,0 +1,94 @@
+import logging
+import uuid
+
+from django.conf import settings
+from django.db import models
+from django.db.models.signals import post_save
+from django.dispatch import receiver
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+
+class Ticket(models.Model):
+    class Status(models.TextChoices):
+        OPEN    = 'open',    'Open'        # waiting for support
+        PENDING = 'pending', 'Pending'     # support replied, waiting on user
+        CLOSED  = 'closed',  'Closed'
+
+    class Category(models.TextChoices):
+        GENERAL   = 'general',   'General'
+        BILLING   = 'billing',   'Billing & payments'
+        TECHNICAL = 'technical', 'Technical'
+        ABUSE     = 'abuse',     'Report / Abuse'
+
+    id         = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user       = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='tickets')
+    subject    = models.CharField(max_length=200)
+    category   = models.CharField(max_length=16, choices=Category.choices, default=Category.GENERAL)
+    status     = models.CharField(max_length=12, choices=Status.choices, default=Status.OPEN, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f'#{str(self.id)[:8]} · {self.subject}'
+
+
+class TicketMessage(models.Model):
+    id         = models.BigAutoField(primary_key=True)
+    ticket     = models.ForeignKey(Ticket, on_delete=models.CASCADE, related_name='messages')
+    author     = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name='ticket_messages')
+    body       = models.TextField()
+    is_staff   = models.BooleanField(default=False)  # True = reply from support
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f'{"staff" if self.is_staff else "user"} message on {self.ticket_id}'
+
+
+@receiver(post_save, sender=TicketMessage)
+def _on_ticket_message(sender, instance, created, **kwargs):
+    if not created:
+        return
+    ticket = instance.ticket
+    now = timezone.now()
+
+    if instance.is_staff:
+        # Support replied → awaiting the user, and notify them.
+        Ticket.objects.filter(pk=ticket.pk).exclude(status=Ticket.Status.CLOSED).update(
+            status=Ticket.Status.PENDING, updated_at=now,
+        )
+        _notify_user_of_reply(ticket, instance)
+    else:
+        # User message → just bump updated_at (reopen handled in the reply view).
+        Ticket.objects.filter(pk=ticket.pk).update(updated_at=now)
+
+
+def _notify_user_of_reply(ticket, message):
+    """Email the ticket owner when support replies. Never raises."""
+    try:
+        from django.core.mail import send_mail
+        email = getattr(ticket.user, 'email', '')
+        if not email:
+            return
+        frontend = getattr(settings, 'FRONTEND_URL', 'https://filesterr.com')
+        send_mail(
+            subject=f'Re: {ticket.subject} — Filesterr Support',
+            message=(
+                f'Support replied to your ticket "{ticket.subject}":\n\n'
+                f'{message.body}\n\n'
+                f'View and reply: {frontend}/dashboard/support/{ticket.id}'
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+            fail_silently=True,
+        )
+    except Exception:
+        logger.exception('ticket reply notification failed for ticket %s', ticket.pk)
