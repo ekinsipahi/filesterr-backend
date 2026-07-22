@@ -115,6 +115,9 @@ def activate_plan(payment: Payment):
     days = 395 if payment.billing_period == 'annual' else 31
 
     user = payment.user
+    # Capture BEFORE upgrade so renewals don't trigger the "new subscriber" email.
+    was_new = user.plan in ('free', 'anonymous') or not user.plan_expires_at or user.plan_expires_at < now
+
     user.plan            = payment.plan
     user.plan_expires_at = now + timedelta(days=days)
     user.payment_method  = User.PaymentMethod.CRYPTO
@@ -129,6 +132,11 @@ def activate_plan(payment: Payment):
         'Plan activated: user=%s plan=%s expires=%s',
         user.id, payment.plan, user.plan_expires_at,
     )
+
+    if was_new:
+        from apps.payments.notifications import notify_admin_new_subscriber, notify_user_plan_activated
+        notify_admin_new_subscriber(user, payment.plan, payment.billing_period, 'crypto', payment.amount_usd)
+        notify_user_plan_activated(user, payment.plan, payment.billing_period, user.plan_expires_at, 'crypto')
 
 
 class NOWPaymentsService:

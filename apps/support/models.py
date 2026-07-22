@@ -72,20 +72,32 @@ def _on_ticket_message(sender, instance, created, **kwargs):
 
 
 def notify_admin_new_ticket(ticket, first_message):
-    """Email the support inbox when a new ticket is opened. Never raises."""
+    """Email the support inbox when a new ticket is opened (styled HTML). Never raises."""
     try:
+        from datetime import datetime
         from django.core.mail import send_mail
+        from django.template.loader import render_to_string
+
         to = getattr(settings, 'SUPPORT_NOTIFY_EMAIL', '')
         if not to:
             return
         admin_base = getattr(settings, 'ADMIN_BASE_URL', '').rstrip('/')
         admin_link = f'{admin_base}/admin/support/ticket/{ticket.id}/change/' if admin_base \
-                     else f'(Django admin → Support → Tickets → {str(ticket.id)[:8]})'
+                     else '#'
         user_email = getattr(ticket.user, 'email', '(unknown)')
+
+        html = render_to_string('emails/admin_new_ticket.html', {
+            'category':   ticket.get_category_display(),
+            'subject':    ticket.subject,
+            'user_email': user_email,
+            'body':       first_message.body,
+            'admin_link': admin_link,
+            'year':       datetime.now().year,
+        })
         send_mail(
-            subject=f'[Filesterr] New support ticket: {ticket.subject}',
+            subject=f'🎫 New ticket on Filesterr — {ticket.subject}',
             message=(
-                f'A new ticket was opened on Filesterr.\n\n'
+                f'New support ticket on Filesterr.\n\n'
                 f'From:     {user_email}\n'
                 f'Category: {ticket.get_category_display()}\n'
                 f'Subject:  {ticket.subject}\n\n'
@@ -94,6 +106,7 @@ def notify_admin_new_ticket(ticket, first_message):
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[to],
+            html_message=html,
             fail_silently=True,
         )
     except Exception:

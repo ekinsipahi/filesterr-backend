@@ -177,6 +177,9 @@ def _activate(user, plan: str, billing: str, provider_id: str, expires_at=None):
     if expires_at is None:
         expires_at = now + timedelta(days=395 if billing == 'annual' else 31)
 
+    # Capture BEFORE upgrade so renewals/plan-edits don't fire the "new subscriber" email.
+    was_new = user.plan in ('free', 'anonymous') or not user.plan_expires_at or user.plan_expires_at < now
+
     user.plan            = plan
     user.plan_expires_at = expires_at
     user.payment_method  = 'stripe'
@@ -187,6 +190,11 @@ def _activate(user, plan: str, billing: str, provider_id: str, expires_at=None):
         user.pk, plan, billing, expires_at, provider_id,
     )
     _log_payment(user, plan, billing, provider_id)
+
+    if was_new:
+        from apps.payments.notifications import notify_admin_new_subscriber, notify_user_plan_activated
+        notify_admin_new_subscriber(user, plan, billing, 'card')
+        notify_user_plan_activated(user, plan, billing, expires_at, 'card')
 
 
 def _downgrade(user, provider_id: str, reason: str):
