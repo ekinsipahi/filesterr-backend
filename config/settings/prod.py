@@ -167,4 +167,12 @@ LOGGING = {
 _SENTRY_DSN = config('SENTRY_DSN', default='')
 if _SENTRY_DSN:
     import sentry_sdk
-    sentry_sdk.init(dsn=_SENTRY_DSN, traces_sample_rate=0.2)
+    sentry_sdk.init(
+        dsn=_SENTRY_DSN,
+        environment=config('SENTRY_ENV', default='production'),
+        send_default_pii=True,          # attach request headers + user (email/IP) to errors
+        enable_logs=True,               # forward Python logging → Sentry Logs
+        traces_sample_rate=0.2,         # 20% perf tracing — 1.0 would burn the quota
+        profile_session_sample_rate=0.1,
+        profile_lifecycle='trace',      # profile only during sampled transactions
+    )
