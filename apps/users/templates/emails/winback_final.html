@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Your Filesterr files are deleted tomorrow</title></head>
+<body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:40px 16px;">
+    <tr><td align="center">
+      <table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;">
+
+        <!-- Logo -->
+        <tr><td align="center" style="padding-bottom:22px;">
+          <table cellpadding="0" cellspacing="0"><tr>
+            <td style="background:#22a366;border-radius:12px;width:40px;height:40px;text-align:center;vertical-align:middle;"><span style="color:#fff;font-size:20px;font-weight:900;line-height:40px;">F</span></td>
+            <td style="padding-left:10px;vertical-align:middle;"><span style="font-size:20px;font-weight:800;color:#18181b;letter-spacing:-.5px;">Filesterr</span></td>
+          </tr></table>
+        </td></tr>
+
+        <tr><td style="background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 6px 24px rgba(220,38,38,.16);">
+
+          <!-- Hero (urgent) -->
+          <table width="100%" cellpadding="0" cellspacing="0">
+            <tr><td align="center" style="background:linear-gradient(135deg,#dc2626 0%,#ea580c 100%);padding:42px 32px 34px;">
+              <div style="font-size:50px;line-height:1;margin-bottom:8px;">⏰</div>
+              <h1 style="margin:0;font-size:25px;font-weight:900;color:#fff;letter-spacing:-.5px;">This is your last day.</h1>
+              <p style="margin:10px 0 0;font-size:15px;color:rgba(255,255,255,.95);">Tomorrow your files are gone for good.</p>
+            </td></tr>
+          </table>
+
+          <!-- Body -->
+          <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:30px 32px;">
+            <p style="margin:0 0 18px;font-size:15px;line-height:1.65;color:#3f3f46;">
+              This is the final reminder. In about <strong style="color:#dc2626;">24 hours</strong> —
+              on {{ expires_str }} — {{ file_count }} of your file{{ file_count|pluralize }}
+              will be <strong>permanently deleted</strong> and cannot be recovered.
+            </p>
+
+            <!-- Alert bar -->
+            <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
+              <tr><td style="background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #dc2626;border-radius:10px;padding:14px 18px;">
+                <span style="font-size:14px;color:#991b1b;font-weight:700;">Deletes in {{ days_left }} day{{ days_left|pluralize }} · {{ expires_str }}</span>
+              </td></tr>
+            </table>
+
+            <!-- File list -->
+            <table width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border:1px solid #eef0f2;border-radius:14px;">
+              <tr><td style="padding:6px 18px;">
+                {% for f in files %}
+                <table width="100%" cellpadding="0" cellspacing="0"><tr>
+                  <td style="padding:9px 0;{% if not forloop.last %}border-bottom:1px solid #eef0f2;{% endif %}">
+                    <span style="font-size:14px;color:#18181b;font-weight:600;">📄 {{ f.name }}</span>
+                    <span style="font-size:12px;color:#a1a1aa;float:right;">{{ f.size }}</span>
+                  </td>
+                </tr></table>
+                {% endfor %}
+                {% if more_count %}
+                <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:9px 0;border-top:1px solid #eef0f2;">
+                  <span style="font-size:13px;color:#71717a;">+ {{ more_count }} more file{{ more_count|pluralize }}</span>
+                </td></tr></table>
+                {% endif %}
+              </td></tr>
+            </table>
+
+            <p style="margin:22px 0 0;font-size:15px;line-height:1.65;color:#3f3f46;">
+              Reactivate Premium now and we'll <strong>stop the deletion instantly</strong> —
+              your files stay kept forever, exactly as they are.
+            </p>
+
+            <!-- CTA -->
+            <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:24px;">
+              <tr><td align="center">
+                <a href="{{ reactivate_url }}" style="display:inline-block;background:#dc2626;color:#fff;font-size:15px;font-weight:800;text-decoration:none;padding:16px 46px;border-radius:12px;box-shadow:0 4px 14px rgba(220,38,38,.4);">
+                  Save my files → Reactivate now
+                </a>
+              </td></tr>
+            </table>
+            <p style="margin:14px 0 0;font-size:12px;color:#a1a1aa;text-align:center;">
+              Prefer to download them first? <a href="{{ dashboard_url }}" style="color:#dc2626;">Go to your dashboard</a> before the deadline.
+            </p>
+          </td></tr></table>
+
+        </td></tr>
+
+        <tr><td style="padding:22px 8px;text-align:center;">
+          <p style="margin:0;font-size:12px;color:#a1a1aa;">© {{ year }} <a href="{{ frontend_url }}" style="color:#a1a1aa;">filesterr.com</a> · Final notice for files from your former Premium plan.</p>
+        </td></tr>
+
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>

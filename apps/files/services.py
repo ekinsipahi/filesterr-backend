@@ -84,6 +84,51 @@ def claim_anon_files(user, visitor_id: str = '', fp_hash: str = '') -> int:
         return 0
 
 
+def apply_downgrade_grace(user) -> int:
+    """
+    A paid plan just lapsed → the user is now 'free'. Instead of deleting their
+    previously-"forever" files on the next cleanup run, stamp them with a grace
+    deadline (settings.PLAN_GRACE_DAYS) and flag them, so we can send
+    reactivation emails and restore them if the user re-subscribes in time.
+    Only touches files that had no deadline (the forever ones). Never raises.
+    """
+    try:
+        from apps.files.models import File
+        days     = getattr(settings, 'PLAN_GRACE_DAYS', 30)
+        deadline = timezone.now() + timedelta(days=days)
+        n = File.objects.filter(
+            owner=user,
+            is_anonymous=False,
+            expires_at__isnull=True,
+            grace_hold=False,
+            status__in=(File.Status.READY, File.Status.CLAIMED, File.Status.UPLOADING),
+        ).update(expires_at=deadline, grace_hold=True)
+        if n:
+            logger.info('apply_downgrade_grace: %d file(s) → %dd grace for user %s', n, days, user.pk)
+        return n
+    except Exception:
+        logger.exception('apply_downgrade_grace failed for user %s', getattr(user, 'pk', '?'))
+        return 0
+
+
+def revert_downgrade_grace(user) -> int:
+    """
+    User re-subscribed to a forever plan during the grace window → restore their
+    grace-held files back to 'forever' (clear the deadline + flag). Never raises.
+    """
+    try:
+        from apps.files.models import File
+        n = File.objects.filter(owner=user, grace_hold=True).update(
+            expires_at=None, grace_hold=False,
+        )
+        if n:
+            logger.info('revert_downgrade_grace: %d file(s) → forever for user %s', n, user.pk)
+        return n
+    except Exception:
+        logger.exception('revert_downgrade_grace failed for user %s', getattr(user, 'pk', '?'))
+        return 0
+
+
 def delete_file_from_backend(file_obj) -> bool:
     """
     Delete the physical file from R2 (or legacy MediaFire for old records).

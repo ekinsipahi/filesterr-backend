@@ -47,6 +47,7 @@ class LoginSerializer(TokenObtainPairSerializer):
 class UserSerializer(serializers.ModelSerializer):
     plan_config            = serializers.SerializerMethodField()
     has_paddle_subscription = serializers.SerializerMethodField()
+    billing_period          = serializers.SerializerMethodField()
 
     class Meta:
         model  = User
@@ -54,9 +55,9 @@ class UserSerializer(serializers.ModelSerializer):
             'id', 'email', 'username', 'plan', 'provider',
             'avatar_url', 'is_email_verified', 'plan_config', 'created_at',
             'api_key', 'plan_expires_at', 'payment_method',
-            'has_paddle_subscription',
+            'has_paddle_subscription', 'billing_period',
         )
-        read_only_fields = ('id', 'created_at', 'plan_config', 'provider', 'is_email_verified', 'api_key', 'plan_expires_at', 'payment_method', 'has_paddle_subscription')
+        read_only_fields = ('id', 'created_at', 'plan_config', 'provider', 'is_email_verified', 'api_key', 'plan_expires_at', 'payment_method', 'has_paddle_subscription', 'billing_period')
 
     def get_has_paddle_subscription(self, obj):
         from apps.payments.models import Payment
@@ -66,6 +67,19 @@ class UserSerializer(serializers.ModelSerializer):
             status=Payment.Status.FINISHED,
             provider_pay_id__startswith='sub_',
         ).exists()
+
+    def get_billing_period(self, obj):
+        """Latest paid period (monthly/annual) — used to pre-select the
+        'Extend with crypto' checkout to the same cycle the user bought."""
+        from apps.payments.models import Payment
+        p = (
+            Payment.objects
+            .filter(user=obj, status=Payment.Status.FINISHED)
+            .order_by('-created_at')
+            .values_list('billing_period', flat=True)
+            .first()
+        )
+        return p or 'monthly'
 
     def get_plan_config(self, obj):
         cfg = obj.plan_config.copy()

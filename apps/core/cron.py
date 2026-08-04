@@ -6,11 +6,17 @@ Headers: Authorization: Bearer <CRON_SECRET>
 Body:    {"task": "<task_name>"}
 
 Desteklenen task'lar:
-  daily_maintenance      — SIRAYLA: cleanup_expired_files → purge_orphaned_r2 →
-                           send_expiry_reminders  (tek cron hit'i bunu çağırır)
+  daily_maintenance      — SIRAYLA: expire_lapsed_plans → send_file_expiry_reminders →
+                           send_winback_emails → cleanup_expired_files →
+                           purge_orphaned_r2 → send_expiry_reminders
+  expire_lapsed_plans    — süresi dolmuş KRİPTO planlarını free'ye düşürür + grace başlatır
+                           (Paddle webhook'la, kripto request beklemeden bununla düşer)
+  send_file_expiry_reminders — free dosyaları için "24 saat sonra silinecek" maili
+  send_winback_emails    — eski premium dosyaları grace penceresinde: 14. günde
+                           satış odaklı, son gün "yarın siliniyor" reactivation maili
   cleanup_expired_files  — süresi dolmuş dosyaları siler (tek tek tetiklenebilir)
   purge_orphaned_r2      — R2'de kalıp DB'de canlı kaydı olmayan dosyaları siler
-  send_expiry_reminders  — yaklaşan son gün bildirimlerini gönderir
+  send_expiry_reminders  — yaklaşan son gün abonelik bildirimlerini gönderir
   pull_ad_stats / decay_bandit_params — KULLANILMIYOR (cron'a eklenmeyecek)
 
 Dış cron servisi (cron-job.org):
@@ -27,7 +33,9 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_TASKS = {
     'daily_maintenance',
+    'expire_lapsed_plans',
     'send_file_expiry_reminders',
+    'send_winback_emails',
     'cleanup_expired_files',
     'purge_orphaned_r2',
     'send_expiry_reminders',
@@ -37,9 +45,14 @@ SUPPORTED_TASKS = {
 }
 
 # daily_maintenance bunları bu sırayla çalıştırır:
-# önce yarın silinecek dosyalar için hatırlatma, sonra temizlik, orphan purge, abonelik hatırlatması
+# önce hatırlatma mailleri (yarın silinecek free dosyaları + eski premium'a win-back),
+# sonra temizlik, orphan purge, abonelik hatırlatması.
+# ÖNEMLİ: mailler cleanup'tan ÖNCE gitmeli, yoksa "yarın siliniyor" dediğimiz
+# dosya aynı turda silinmiş olur.
 DAILY_CHAIN = (
+    'expire_lapsed_plans',        # önce lapsed kripto planları düşür + grace başlat
     'send_file_expiry_reminders',
+    'send_winback_emails',        # grace penceresindeki eski premium'a win-back
     'cleanup_expired_files',
     'purge_orphaned_r2',
     'send_expiry_reminders',

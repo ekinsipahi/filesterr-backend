@@ -22,21 +22,23 @@ logger = logging.getLogger(__name__)
 _scheduler: BackgroundScheduler | None = None
 
 
-def _run_cleanup():
-    """Wrapper so APScheduler can call the management command cleanly."""
-    try:
-        from django.core.management import call_command
-        call_command('cleanup_expired_files')
-    except Exception as e:
-        logger.error('Scheduled cleanup_expired_files failed: %s', e)
+def _run_daily_maintenance():
+    """
+    Run the FULL daily maintenance chain in-process — same steps the external
+    cron's `daily_maintenance` task runs, in the same order. Each step is
+    isolated so one failure doesn't block the rest.
 
-
-def _run_expiry_reminders():
-    try:
-        from django.core.management import call_command
-        call_command('send_expiry_reminders')
-    except Exception as e:
-        logger.error('Scheduled send_expiry_reminders failed: %s', e)
+    This makes the whole chain (expire lapsed plans → reminders → win-back →
+    cleanup → purge → subscription reminders) run reliably even if the external
+    cron is misconfigured. Every reminder is de-duplicated via SentNotification,
+    so if the external cron ALSO fires, no email is ever sent twice.
+    """
+    from apps.core.cron import DAILY_CHAIN, _run_single
+    for step in DAILY_CHAIN:
+        try:
+            _run_single(step)
+        except Exception as e:
+            logger.error('Scheduled daily_maintenance step %s failed: %s', step, e)
 
 
 def start():
@@ -51,24 +53,18 @@ def start():
 
     _scheduler = BackgroundScheduler(timezone='UTC')
 
-    # Daily at 03:00 UTC — delete anonymous (24 h) and free (7 d) expired files
+    # Once daily at 03:00 UTC — run the entire maintenance chain in-process.
+    # De-dup (SentNotification) makes this safe even if the external cron fires
+    # the same chain too, so there's only ever ONE job here.
     _scheduler.add_job(
-        _run_cleanup,
+        _run_daily_maintenance,
         CronTrigger(hour=3, minute=0),
-        id='cleanup_expired_files',
-        replace_existing=True,
-    )
-
-    # Daily at 08:00 UTC — email users whose files expire soon
-    _scheduler.add_job(
-        _run_expiry_reminders,
-        CronTrigger(hour=8, minute=0),
-        id='send_expiry_reminders',
+        id='daily_maintenance',
         replace_existing=True,
     )
 
     _scheduler.start()
-    logger.info('Background scheduler started (cleanup=03:00 UTC, reminders=08:00 UTC)')
+    logger.info('Background scheduler started (daily_maintenance=03:00 UTC)')
 
 
 def stop():

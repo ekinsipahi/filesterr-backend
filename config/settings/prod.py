@@ -13,8 +13,20 @@ DEBUG = False
 
 ALLOWED_HOSTS = [h.strip() for h in config('ALLOWED_HOSTS', default='').split(',') if h.strip()]
 
+# Safety net: Render always injects the service's own hostname as
+# RENDER_EXTERNAL_HOSTNAME. Auto-allow it so the backend never 400s with
+# DisallowedHost when the service URL changes (e.g. after a service rename).
+_RENDER_HOST = config('RENDER_EXTERNAL_HOSTNAME', default='')
+if _RENDER_HOST and _RENDER_HOST not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(_RENDER_HOST)
+
 # Render, Netlify'ın proxy'si üzerinden gelir — origin header'ı güven
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in config('CSRF_TRUSTED_ORIGINS', default='').split(',') if o.strip()]
+# Auto-trust the Render host for CSRF (admin login POST) too.
+if _RENDER_HOST:
+    _render_origin = f'https://{_RENDER_HOST}'
+    if _render_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_render_origin)
 
 # ── Database: Supabase (PostgreSQL) ───────────────────────────────────────────
 # Supabase → Project Settings → Database → Connection string (URI)

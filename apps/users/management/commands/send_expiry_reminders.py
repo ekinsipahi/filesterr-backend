@@ -27,6 +27,8 @@ class Command(BaseCommand):
     help = 'Send subscription expiry reminder emails to crypto-paying users.'
 
     def handle(self, *args, **options):
+        from apps.core.notifications import was_sent, mark_sent
+
         now  = datetime.now(tz=timezone.utc)
         sent = 0
         errors = 0
@@ -41,8 +43,15 @@ class Command(BaseCommand):
             ).exclude(plan__in=('free', 'anonymous'))
 
             for user in users:
+                # Dedup: one reminder per user per milestone per expiry-date, so
+                # a scheduler that fires several times inside the ±1h window (or
+                # both APScheduler + the daily cron) can't double-send.
+                key = f'sub_expiry_{days}d:{user.pk}:{user.plan_expires_at:%Y-%m-%d}'
+                if was_sent(key):
+                    continue
                 try:
                     self._send_reminder(user, days)
+                    mark_sent(key, user)
                     sent += 1
                     self.stdout.write(f'  Sent {days}d reminder → {user.email}')
                 except Exception as e:

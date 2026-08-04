@@ -39,7 +39,9 @@ class Command(BaseCommand):
                     is_anonymous=False,
                     status__in=(File.Status.READY, File.Status.UPLOADING, File.Status.CLAIMED),
                     created_at__lt=cutoff,
-                )
+                # Never delete a file whose own deadline is still in the future
+                # (e.g. a former-premium file inside its grace window).
+                ).exclude(expires_at__gt=now)
 
             count = qs.count()
             self.stdout.write(f'[{plan_slug}] {count} files older than {retention_days}d')

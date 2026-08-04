@@ -150,6 +150,14 @@ GB = 1024 ** 3
 TB = 1024 ** 4
 MB = 1024 ** 2
 
+# When a paid plan lapses the user drops to 'free', but their previously
+# "kept-forever" files aren't nuked on the next cleanup run — they get a grace
+# window (below) before deletion, plus win-back emails to reactivate.
+PLAN_GRACE_DAYS     = config('PLAN_GRACE_DAYS', default=30, cast=int)
+# Days AFTER downgrade to send the soft-sell win-back email (the final "deleted
+# tomorrow" email is driven by the file's own expires_at, ~1 day before).
+WINBACK_SOFTSELL_DAY = config('WINBACK_SOFTSELL_DAY', default=14, cast=int)
+
 PLAN_CONFIG = {
     'anonymous': {
         'storage_limit':   512 * MB,
@@ -271,7 +279,7 @@ FRONTEND_URL        = config('FRONTEND_URL', default='http://localhost:3000')
 # Where new support-ticket notifications are sent
 SUPPORT_NOTIFY_EMAIL = config('SUPPORT_NOTIFY_EMAIL', default='ekinsipahi8@gmail.com')
 # Backend host that serves /admin (used for clickable links in notification emails)
-ADMIN_BASE_URL = config('ADMIN_BASE_URL', default='https://filesterr-backend.onrender.com')
+ADMIN_BASE_URL = config('ADMIN_BASE_URL', default='https://filesterr-backend-a0ny.onrender.com')
 
 # ── Password reset ────────────────────────────────────────────────────────────
 PASSWORD_RESET_TTL = 3600   # 1 saat

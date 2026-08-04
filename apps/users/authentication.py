@@ -36,5 +36,9 @@ class ExpiryAwareJWTAuthentication(JWTAuthentication):
                 user.plan = 'free'
                 user.plan_expires_at = None
                 user.save(update_fields=['plan', 'plan_expires_at', 'updated_at'])
+                # Give their formerly-forever files a grace window instead of
+                # letting the next cleanup run delete them immediately.
+                from apps.files.services import apply_downgrade_grace
+                apply_downgrade_grace(user)
 
         return user

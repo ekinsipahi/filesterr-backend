@@ -125,3 +125,29 @@ class R2OpsCounter(models.Model):
 
     def __str__(self):
         return f'{self.year_month}: {self.ops:,} ops'
+
+
+class SentNotification(models.Model):
+    """
+    Idempotency ledger for one-shot notification emails.
+
+    Both schedulers (in-app APScheduler + the external daily cron) can fire more
+    than once a day. Before sending a reminder we record a unique dedup_key here;
+    if the key already exists we skip, so the same email is never sent twice —
+    no matter how often the cron runs. The key embeds the target date, so a
+    genuinely new reminder (e.g. after a file's expiry is extended, or a new
+    billing period) still goes out.
+    """
+    dedup_key  = models.CharField(max_length=180, unique=True, db_index=True)
+    user       = models.ForeignKey(
+        'users.User', null=True, blank=True,
+        on_delete=models.CASCADE, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'sent_notifications'
+        indexes  = [models.Index(fields=['created_at'])]
+
+    def __str__(self):
+        return self.dedup_key

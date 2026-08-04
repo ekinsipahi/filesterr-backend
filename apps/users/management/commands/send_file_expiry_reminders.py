@@ -48,6 +48,9 @@ class Command(BaseCommand):
                 expires_at__gt=now,
                 expires_at__lte=window_end,
             )
+            # Grace-held (formerly-premium) files get their own reactivation
+            # emails via send_winback_emails — don't send the generic reminder too.
+            .exclude(grace_hold=True)
             .select_related('owner')
             .order_by('expires_at')
         )
@@ -59,15 +62,28 @@ class Command(BaseCommand):
                 continue
             by_owner.setdefault(f.owner, []).append(f)
 
-        sent = errors = 0
+        from apps.core.notifications import was_sent, mark_sent
+
+        sent = errors = skipped = 0
         for owner, owner_files in by_owner.items():
+            # Dedup: at most one reminder per owner per deletion-date, no matter
+            # how many times the scheduler fires. Keyed on the soonest expiry so
+            # a genuinely new batch (different date) still triggers a reminder.
+            soonest = min(f.expires_at for f in owner_files)
+            key = f'file_expiry_24h:{owner.pk}:{soonest:%Y-%m-%d}'
+            if was_sent(key):
+                skipped += 1
+                continue
             try:
                 self._send(owner, owner_files)
+                mark_sent(key, owner)
                 sent += 1
                 self.stdout.write(f'  Reminder → {owner.email} ({len(owner_files)} file[s])')
             except Exception as e:
                 errors += 1
                 self.stderr.write(f'  ERROR {owner.email}: {e}')
+
+        self.stdout.write(f'  (skipped {skipped} already-reminded)')
 
         self.stdout.write(self.style.SUCCESS(f'Done. Sent: {sent}, Errors: {errors}'))
 

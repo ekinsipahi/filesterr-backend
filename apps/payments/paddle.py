@@ -185,6 +185,11 @@ def _activate(user, plan: str, billing: str, provider_id: str, expires_at=None):
     user.payment_method  = 'stripe'
     user.save(update_fields=['plan', 'plan_expires_at', 'payment_method'])
 
+    # Re-subscribed (possibly during a grace window) → restore any grace-held
+    # files back to forever so a paying customer never loses them.
+    from apps.files.services import revert_downgrade_grace
+    revert_downgrade_grace(user)
+
     logger.info(
         'Paddle plan activated: user=%s plan=%s billing=%s expires=%s id=%s',
         user.pk, plan, billing, expires_at, provider_id,
@@ -204,6 +209,9 @@ def _downgrade(user, provider_id: str, reason: str):
     user.payment_method  = None
     user.save(update_fields=['plan', 'plan_expires_at', 'payment_method'])
     logger.info('Paddle downgrade: user=%s reason=%s id=%s', user.pk, reason, provider_id)
+    # Give formerly-forever files a grace window instead of instant deletion.
+    from apps.files.services import apply_downgrade_grace
+    apply_downgrade_grace(user)
 
 
 def _log_payment(user, plan: str, billing: str, provider_id: str):

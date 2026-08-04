@@ -100,6 +100,11 @@ class File(UUIDModel, TimeStampedModel):
     share_token    = models.UUIDField(unique=True, default=uuid.uuid4, db_index=True)
     download_count = models.PositiveBigIntegerField(default=0)
     expires_at     = models.DateTimeField(null=True, blank=True)
+    # True when a formerly "forever" (paid) file was given a grace deadline
+    # after the owner's plan lapsed. Lets us (a) send premium-reactivation
+    # emails instead of the generic reminder and (b) restore it to forever
+    # if the owner re-subscribes during the grace window.
+    grace_hold     = models.BooleanField(default=False, db_index=True)
 
     # Premium link options
     is_one_time           = models.BooleanField(default=False)

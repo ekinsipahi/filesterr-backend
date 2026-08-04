@@ -118,10 +118,19 @@ def activate_plan(payment: Payment):
     # Capture BEFORE upgrade so renewals don't trigger the "new subscriber" email.
     was_new = user.plan in ('free', 'anonymous') or not user.plan_expires_at or user.plan_expires_at < now
 
+    # Extend, don't reset: if the same plan is still active, add time on top of
+    # the remaining period instead of throwing it away. Lapsed/new → start now.
+    same_plan = user.plan == payment.plan
+    base = user.plan_expires_at if (same_plan and user.plan_expires_at and user.plan_expires_at > now) else now
+
     user.plan            = payment.plan
-    user.plan_expires_at = now + timedelta(days=days)
+    user.plan_expires_at = base + timedelta(days=days)
     user.payment_method  = User.PaymentMethod.CRYPTO
     user.save(update_fields=['plan', 'plan_expires_at', 'payment_method'])
+
+    # Re-subscribed (possibly mid-grace) → restore grace-held files to forever.
+    from apps.files.services import revert_downgrade_grace
+    revert_downgrade_grace(user)
 
     payment.status       = Payment.Status.FINISHED
     payment.activated_at = now
