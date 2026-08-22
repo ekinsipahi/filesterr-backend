@@ -1,3 +1,4 @@
+from django.db.models import Count, Q
 from django.contrib import admin
 from django.utils.html import format_html
 from .models import File, Folder
@@ -9,6 +10,18 @@ class FolderAdmin(admin.ModelAdmin):
     search_fields = ('name', 'owner__email')
     ordering      = ('owner', 'name')
     readonly_fields = ('id', 'created_at', 'updated_at')
+    list_select_related = ('owner', 'parent')   # avoid per-row owner/parent queries
+    raw_id_fields       = ('owner', 'parent')
+
+    def get_queryset(self, request):
+        # Annotate the active-file count once (JOIN + GROUP BY) instead of one
+        # extra COUNT query per folder row.
+        return super().get_queryset(request).annotate(
+            _file_count=Count(
+                'files_in_folder',
+                filter=Q(files_in_folder__status__in=('ready', 'claimed')),
+            )
+        )
 
     @admin.display(description='Owner')
     def owner_link(self, obj):
@@ -23,17 +36,31 @@ class FolderAdmin(admin.ModelAdmin):
 
     @admin.display(description='Files')
     def file_count_col(self, obj):
-        return obj.files_in_folder.filter(status__in=('ready', 'claimed')).count()
+        return obj._file_count
 
 
 @admin.register(File)
 class FileAdmin(admin.ModelAdmin):
     list_display  = ('original_name', 'size_display_col', 'status_badge', 'owner_link', 'fp_link', 'mime_type', 'download_count', 'folder_name', 'is_one_time', 'expires_at', 'created_at')
-    list_filter   = ('status', 'is_anonymous', 'is_password_protected', 'is_one_time', 'mime_type')
+    # Only cheap, low-cardinality filters. 'mime_type' was removed — as a plain
+    # CharField it forced a SELECT DISTINCT full-table scan on every page load.
+    list_filter   = ('status', 'is_anonymous', 'is_password_protected', 'is_one_time')
     search_fields = ('original_name', 'owner__email', 'storage_key')
     ordering      = ('-created_at',)
     readonly_fields = ('id', 'share_token', 'download_count', 'claimed_at', 'created_at', 'updated_at')
-    date_hierarchy = 'created_at'
+
+    # ── Performance ──────────────────────────────────────────────────────────
+    # JOIN owner/fingerprint/folder in one query instead of 3 extra queries per
+    # row (the changelist renders owner_link / fp_link / folder_name per row).
+    list_select_related = ('owner', 'fingerprint', 'folder')
+    # Render FKs as ID inputs on the change form — otherwise each edit page loads
+    # a <select> of every user / fingerprint / folder.
+    raw_id_fields       = ('owner', 'fingerprint', 'folder')
+    # Skip the second, full-table COUNT(*) Django runs to show "N total".
+    show_full_result_count = False
+    list_per_page       = 50
+    # date_hierarchy removed: it issued extra date-truncation scans over the
+    # whole (unindexed-on-created_at) table on every changelist load.
 
     fieldsets = (
         ('File', {'fields': ('id', 'original_name', 'storage_key', 'mime_type', 'size', 'status')}),
