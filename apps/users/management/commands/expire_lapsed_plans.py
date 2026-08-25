@@ -1,17 +1,19 @@
 """
-Proactively downgrade CRYPTO plans whose subscription has lapsed.
+Revoke premium from users whose subscription has lapsed.
 
-Crypto is a one-time payment — there is no renewal webhook. The lazy per-request
-downgrade in ExpiryAwareJWTAuthentication only fires when the user makes a
-request, so a crypto user who never returns would never be downgraded, never
-enter the grace window, and never get the win-back emails.
+Runs daily (chained in daily_maintenance, BEFORE send_winback_emails). Handles
+every paid user whose plan_expires_at has passed — not just crypto:
 
-This command runs daily and downgrades any crypto user whose plan_expires_at has
-passed, starting their grace window (apply_downgrade_grace) — which is what
-drives send_winback_emails. Paddle users are handled by webhooks
-(subscription.canceled / past_due) + the lazy auth path, so they're excluded.
+  • Crypto (one-time payment, no renewal): downgrade to free + start grace.
+  • Paddle/card: DON'T trust the webhook (it can be missed — e.g. while the
+    backend URL changes). Ask Paddle for the real subscription status and
+    reconcile — active payers get their expiry date healed, genuinely ended
+    ones get revoked. See paddle.reconcile_lapsed_subscription.
 
-Run daily (chained in daily_maintenance, BEFORE send_winback_emails):
+The lazy per-request downgrade in ExpiryAwareJWTAuthentication only fires when a
+user makes a request, so without this a lapsed user who never returns (or whose
+Paddle webhook was missed) would keep premium forever.
+
     python manage.py expire_lapsed_plans
 """
 from django.core.management.base import BaseCommand
@@ -19,33 +21,47 @@ from django.utils import timezone
 
 
 class Command(BaseCommand):
-    help = 'Downgrade lapsed crypto subscriptions and start their grace window.'
+    help = 'Revoke premium from lapsed subscriptions (crypto + Paddle) daily.'
 
     def handle(self, *args, **options):
         from apps.users.models import User
         from apps.files.services import apply_downgrade_grace
+        from apps.payments.paddle import reconcile_lapsed_subscription
 
         now = timezone.now()
-        users = User.objects.filter(
+        lapsed = User.objects.filter(
             plan__in=('premium', 'pro', 'promax'),
-            payment_method=User.PaymentMethod.CRYPTO,
             plan_expires_at__isnull=False,
             plan_expires_at__lte=now,
         )
 
-        downgraded = errors = 0
-        for user in users.iterator():
+        crypto_downgraded = paddle_downgraded = paddle_active = skipped = errors = 0
+        for user in lapsed.iterator():
             try:
-                user.plan            = 'free'
-                user.plan_expires_at = None
-                user.save(update_fields=['plan', 'plan_expires_at', 'updated_at'])
-                apply_downgrade_grace(user)
-                downgraded += 1
-                self.stdout.write(f'  downgraded crypto user {user.pk} ({user.email})')
+                if user.payment_method == User.PaymentMethod.CRYPTO:
+                    user.plan            = 'free'
+                    user.plan_expires_at = None
+                    user.save(update_fields=['plan', 'plan_expires_at', 'updated_at'])
+                    apply_downgrade_grace(user)
+                    crypto_downgraded += 1
+                    self.stdout.write(f'  [crypto] revoked {user.pk} ({user.email})')
+                else:
+                    # Paddle / card — verify against Paddle before revoking.
+                    outcome = reconcile_lapsed_subscription(user)
+                    if outcome == 'downgraded':
+                        paddle_downgraded += 1
+                        self.stdout.write(f'  [paddle] revoked {user.pk} ({user.email})')
+                    elif outcome == 'active':
+                        paddle_active += 1
+                        self.stdout.write(f'  [paddle] still active, expiry healed {user.pk} ({user.email})')
+                    else:
+                        skipped += 1
+                        self.stdout.write(f'  [paddle] skipped (transient) {user.pk} ({user.email})')
             except Exception as e:
                 errors += 1
                 self.stderr.write(f'  ERROR user {user.pk}: {e}')
 
         self.stdout.write(self.style.SUCCESS(
-            f'Done. Downgraded {downgraded} lapsed crypto plan(s), {errors} error(s).'
+            f'Done. crypto_revoked={crypto_downgraded} paddle_revoked={paddle_downgraded} '
+            f'paddle_active={paddle_active} skipped={skipped} errors={errors}'
         ))

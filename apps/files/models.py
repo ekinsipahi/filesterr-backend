@@ -119,6 +119,9 @@ class File(UUIDModel, TimeStampedModel):
             models.Index(fields=['share_token']),
             models.Index(fields=['expires_at']),
             models.Index(fields=['folder', 'owner']),
+            # Admin changelist orders by -created_at; without this the DB sorts
+            # the whole table on every load (a major changelist-timeout cause).
+            models.Index(fields=['-created_at'], name='files_created_desc_idx'),
         ]
 
     def __str__(self):

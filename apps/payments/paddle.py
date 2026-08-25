@@ -214,6 +214,82 @@ def _downgrade(user, provider_id: str, reason: str):
     apply_downgrade_grace(user)
 
 
+def reconcile_lapsed_subscription(user) -> str:
+    """
+    A Paddle/card user's plan_expires_at has passed. Don't trust the webhook
+    (it can be missed — e.g. while the backend URL changed); ask Paddle for the
+    real subscription status and reconcile:
+
+      active / trialing        → still paying: push plan_expires_at to the true
+                                  period end (self-heal the stale date), no email.
+      canceled/paused/past_due  → revoke (downgrade + grace).
+      subscription 404 / none   → revoke (nothing to bill against).
+      API call failed / 5xx     → 'skipped' (transient — retry next run; never
+                                  downgrade a payer over a hiccup).
+
+    Returns 'active' | 'downgraded' | 'skipped'.
+    """
+    from .models import Payment
+
+    api_key = getattr(settings, 'PADDLE_API_KEY', '')
+    if not api_key:
+        return 'skipped'
+
+    payment = (
+        Payment.objects
+        .filter(user=user, provider='paddle', status=Payment.Status.FINISHED)
+        .filter(provider_pay_id__startswith='sub_')
+        .order_by('-created_at')
+        .first()
+    )
+    if not payment:
+        # No recurring Paddle subscription on record (e.g. a one-time payment
+        # that has now lapsed) → not entitled anymore.
+        _downgrade(user, '', 'no_paddle_subscription')
+        return 'downgraded'
+
+    sub_id = payment.provider_pay_id
+    try:
+        resp = http.get(
+            f'{_PADDLE_BASE}/subscriptions/{sub_id}',
+            headers=_paddle_headers(),
+            timeout=15,
+        )
+    except Exception:
+        logger.exception('Paddle reconcile: request failed user=%s sub=%s', user.pk, sub_id)
+        return 'skipped'
+
+    if resp.status_code == 404:
+        _downgrade(user, sub_id, 'paddle_subscription_404')
+        return 'downgraded'
+    if resp.status_code >= 500:
+        logger.warning('Paddle reconcile: %s from Paddle for sub=%s — skipping', resp.status_code, sub_id)
+        return 'skipped'
+
+    try:
+        resp.raise_for_status()
+        data = resp.json().get('data', {})
+    except Exception:
+        logger.exception('Paddle reconcile: bad response user=%s sub=%s', user.pk, sub_id)
+        return 'skipped'
+
+    sub_status = data.get('status', '')
+    if sub_status in ('active', 'trialing'):
+        period_end = _period_end(data)
+        if period_end:
+            user.plan_expires_at = period_end
+            user.save(update_fields=['plan_expires_at'])
+            # If a prior run had put files into grace, undo it — they're paying.
+            from apps.files.services import revert_downgrade_grace
+            revert_downgrade_grace(user)
+            logger.info('Paddle reconcile: user=%s still active → expiry=%s', user.pk, period_end)
+        return 'active'
+
+    # canceled / paused / past_due / anything non-active → revoke
+    _downgrade(user, sub_id, sub_status or 'inactive')
+    return 'downgraded'
+
+
 def _log_payment(user, plan: str, billing: str, provider_id: str):
     """Audit trail — reuses the existing Payment model with provider='paddle'."""
     from .models import Payment

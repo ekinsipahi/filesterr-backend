@@ -1,7 +1,36 @@
+from django.core.paginator import Paginator
+from django.db import connection
 from django.db.models import Count, Q
 from django.contrib import admin
+from django.utils.functional import cached_property
 from django.utils.html import format_html
 from .models import File, Folder
+
+
+class EstimatedCountPaginator(Paginator):
+    """
+    Avoid a full COUNT(*) on large tables. For an unfiltered changelist we use
+    Postgres' fast row estimate (pg_class.reltuples) instead of counting every
+    row; filtered/small lists fall back to the exact count. The admin never
+    needs an exact total — this keeps the Files changelist from timing out.
+    """
+    @cached_property
+    def count(self):
+        try:
+            qs = self.object_list
+            # Only estimate when no WHERE filters are applied (plain browse).
+            if not qs.query.where.children:
+                with connection.cursor() as cur:
+                    cur.execute(
+                        'SELECT reltuples::bigint FROM pg_class WHERE relname = %s',
+                        [qs.model._meta.db_table],
+                    )
+                    row = cur.fetchone()
+                if row and row[0] and int(row[0]) > 1000:
+                    return int(row[0])
+        except Exception:
+            pass
+        return super().count
 
 
 @admin.register(Folder)
@@ -59,6 +88,8 @@ class FileAdmin(admin.ModelAdmin):
     # Skip the second, full-table COUNT(*) Django runs to show "N total".
     show_full_result_count = False
     list_per_page       = 50
+    # Paginate off a fast row estimate instead of COUNT(*) on the whole table.
+    paginator           = EstimatedCountPaginator
     # date_hierarchy removed: it issued extra date-truncation scans over the
     # whole (unindexed-on-created_at) table on every changelist load.
 
