@@ -449,7 +449,14 @@ class FileDownloadView(APIView):
 
         # ?redirect=1 → 302 straight to the file (a shareable "direct download"
         # link). Without it, return JSON {url} for the frontend's <a href> flow.
+        # Direct links are a PREMIUM+ feature: for free/anon-owned files ignore
+        # ?redirect=1 (the download still works via the normal JSON flow / page,
+        # and analytics is recorded above either way).
         want_redirect = request.query_params.get('redirect') in ('1', 'true', 'yes')
+        if want_redirect:
+            _owner_plan = file_obj.owner.plan if file_obj.owner_id else 'anonymous'
+            if _owner_plan not in ('premium', 'pro', 'promax'):
+                want_redirect = False
 
         # ── MediaFire: get direct download URL from MediaFire API ────────────────
         if file_obj.storage_backend == 'mediafire':

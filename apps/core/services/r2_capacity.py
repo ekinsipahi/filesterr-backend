@@ -137,18 +137,14 @@ def _get_monthly_mrr() -> float:
 
 def _compute_ceiling() -> dict:
     """
-    Returns the effective monthly ceiling dict:
+    The free/anon ceiling is the R2 FREE TIER only. Premium subscriptions do NOT
+    raise it: paying users bypass this guard and fund their own storage, so a
+    growing paid base can never let free/anon uploads balloon the Cloudflare bill.
+    (MRR-based budget expansion was intentionally removed.)
       { 'storage_gb': float, 'class_a_ops': int }
     """
-    mrr          = _get_monthly_mrr()
-    r2_budget    = mrr * _MRR_TO_R2_RATIO
-
-    extra_gb     = r2_budget / _R2_USD_PER_GB
-    extra_ops    = (r2_budget / _R2_USD_PER_M_OPS) * 1_000_000
-
-    storage_ceil = (_FREE_STORAGE_GB  + extra_gb)  * _BUFFER
-    ops_ceil     = (_FREE_CLASS_A_OPS + extra_ops) * _BUFFER
-
+    storage_ceil = _FREE_STORAGE_GB  * _BUFFER
+    ops_ceil     = _FREE_CLASS_A_OPS * _BUFFER
     return {'storage_gb': storage_ceil, 'class_a_ops': int(ops_ceil)}
 
 
