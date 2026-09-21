@@ -31,7 +31,11 @@ class RequestContextMiddleware:
         import ipaddress
         m = request.META
 
-        for h in ('HTTP_X_NF_CLIENT_CONNECTION_IP', 'HTTP_TRUE_CLIENT_IP', 'HTTP_X_REAL_IP'):
+        # Priority = OUTERMOST proxy's real-client header first. Cloudflare (if it
+        # fronts the domain) is outermost, so CF-Connecting-IP is the true visitor
+        # — X-Nf-Client-Connection-Ip would just be Cloudflare's edge IP.
+        for h in ('HTTP_CF_CONNECTING_IP', 'HTTP_TRUE_CLIENT_IP',
+                  'HTTP_X_NF_CLIENT_CONNECTION_IP', 'HTTP_X_REAL_IP'):
             v = (m.get(h) or '').split(',')[0].strip()
             if v:
                 return v

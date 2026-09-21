@@ -211,6 +211,38 @@ class OverallStatsView(APIView):
         })
 
 
+class DebugIPView(APIView):
+    """
+    GET /api/v1/analytics/debug-ip/ — TEMPORARY. Shows every candidate client-IP
+    header the backend actually receives (through Cloudflare/Netlify/Render), the
+    IP we resolved, and the ip-api result. Open it from your phone to see which
+    header carries your real IP. Only exposes the caller's own request info.
+    """
+    authentication_classes = []
+    permission_classes     = [permissions.AllowAny]
+
+    def get(self, request):
+        from apps.core.services.geoip import lookup, classify
+        m = request.META
+        headers = {
+            'cf_connecting_ip':          m.get('HTTP_CF_CONNECTING_IP'),
+            'cf_ipcountry':              m.get('HTTP_CF_IPCOUNTRY'),
+            'true_client_ip':            m.get('HTTP_TRUE_CLIENT_IP'),
+            'x_nf_client_connection_ip': m.get('HTTP_X_NF_CLIENT_CONNECTION_IP'),
+            'x_real_ip':                 m.get('HTTP_X_REAL_IP'),
+            'x_forwarded_for':           m.get('HTTP_X_FORWARDED_FOR'),
+            'remote_addr':               m.get('REMOTE_ADDR'),
+        }
+        ip  = getattr(request, 'client_ip', None)
+        geo = lookup(ip or '')
+        return Response({
+            'resolved_client_ip': ip,
+            'headers':            headers,
+            'geo':                geo,
+            'classify':           classify(geo),
+        })
+
+
 class VisitorAnalyticsView(APIView):
     """
     GET /api/v1/analytics/visitors/
