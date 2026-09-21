@@ -37,4 +37,4 @@ class Command(BaseCommand):
             never = ' [never expires]' if f.expires_at is None else f' [expires {f.expires_at:%Y-%m-%d}]'
             self.stdout.write(f'\n• {f.original_name}  ({f.size_display}){never}')
             self.stdout.write(f'  share:  {frontend}/f/{f.share_token}')
-            self.stdout.write(f'  direct: {frontend}/api/v1/files/public/{f.share_token}/download/')
+            self.stdout.write(f'  direct: {frontend}/api/v1/files/public/{f.share_token}/download/?redirect=1')

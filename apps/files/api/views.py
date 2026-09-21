@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 from django.conf import settings
 from django.core.files.storage import default_storage
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponseRedirect
 from django.utils import timezone
 from rest_framework import permissions, status
 from rest_framework.parsers import MultiPartParser, FormParser
@@ -447,6 +447,10 @@ class FileDownloadView(APIView):
 
         _record_event(request, file_obj, 'download')
 
+        # ?redirect=1 → 302 straight to the file (a shareable "direct download"
+        # link). Without it, return JSON {url} for the frontend's <a href> flow.
+        want_redirect = request.query_params.get('redirect') in ('1', 'true', 'yes')
+
         # ── MediaFire: get direct download URL from MediaFire API ────────────────
         if file_obj.storage_backend == 'mediafire':
             if not file_obj.mediafire_quickkey or not file_obj.mediafire_account_id:
@@ -456,6 +460,8 @@ class FileDownloadView(APIView):
                 direct_url = get_download_link(file_obj.mediafire_account, file_obj.mediafire_quickkey)
             except Exception:
                 raise Http404
+            if want_redirect:
+                return HttpResponseRedirect(direct_url)
             return Response({'url': direct_url}, status=status.HTTP_200_OK)
 
         # ── R2: verify the object exists then return a short-lived signed URL ────
@@ -471,6 +477,8 @@ class FileDownloadView(APIView):
                 file_obj.original_name,
                 expires=60,
             )
+            if want_redirect:
+                return HttpResponseRedirect(signed_url)
             return Response({'url': signed_url}, status=status.HTTP_200_OK)
 
         # ── Dev / local FileSystemStorage: stream directly ───────────────────────
