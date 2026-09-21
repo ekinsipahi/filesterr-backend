@@ -38,10 +38,16 @@ class Command(BaseCommand):
         user.plan_expires_at = None   # forever — never revoked by cron or auth
         user.save(update_fields=['plan', 'plan_expires_at'])
 
-        # Make their files forever too (undo any grace hold from a past lapse).
-        from apps.files.services import revert_downgrade_grace
-        revert_downgrade_grace(user)
+        # Make ALL their existing files forever too: clear any expiry (e.g. a
+        # free-era 7-day window) and grace hold, so nothing is ever deleted and
+        # no bogus "deleted soon" reminder fires.
+        from apps.files.models import File
+        n = File.objects.filter(
+            owner=user,
+            status__in=('ready', 'claimed', 'uploading'),
+        ).update(expires_at=None, grace_hold=False)
 
         self.stdout.write(self.style.SUCCESS(
-            f'✓ {user.email} → {plan.upper()}, unlimited (no expiry, never revoked).'
+            f'✓ {user.email} → {plan.upper()}, unlimited (no expiry, never revoked). '
+            f'{n} file(s) set to never expire.'
         ))
