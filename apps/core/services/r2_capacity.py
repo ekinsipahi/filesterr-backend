@@ -94,14 +94,25 @@ def _get_storage_gb() -> float:
 
 
 def _get_monthly_mrr() -> float:
-    """Sum of monthly plan prices for all active paid users. Cached 1 h."""
+    """Sum of monthly plan prices for currently-active PAYING subscribers.
+    Cached 1 h.
+
+    Excludes comp / unlimited grants (plan_expires_at IS NULL) and lapsed subs,
+    so giving someone free forever-premium never inflates the R2 budget ceiling.
+    Only real, paying, in-period subscriptions expand capacity.
+    """
     cache_key = 'r2:mrr'
     cached = cache.get(cache_key)
     if cached is not None:
         return float(cached)
     try:
+        from django.utils import timezone
         from apps.users.models import User
-        users = User.objects.filter(plan__in=list(_PLAN_PRICES)).values_list('plan', flat=True)
+        users = User.objects.filter(
+            plan__in=list(_PLAN_PRICES),
+            plan_expires_at__isnull=False,        # comp/unlimited grants don't count
+            plan_expires_at__gt=timezone.now(),   # only currently-active subscriptions
+        ).values_list('plan', flat=True)
         mrr = sum(_PLAN_PRICES.get(p, 0) for p in users)
         cache.set(cache_key, mrr, timeout=_BUDGET_CACHE_TTL)
         return mrr
