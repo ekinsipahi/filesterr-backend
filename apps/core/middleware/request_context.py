@@ -31,15 +31,12 @@ class RequestContextMiddleware:
         import ipaddress
         m = request.META
 
-        # Priority = OUTERMOST proxy's real-client header first. Cloudflare (if it
-        # fronts the domain) is outermost, so CF-Connecting-IP is the true visitor
-        # — X-Nf-Client-Connection-Ip would just be Cloudflare's edge IP.
-        for h in ('HTTP_CF_CONNECTING_IP', 'HTTP_TRUE_CLIENT_IP',
-                  'HTTP_X_NF_CLIENT_CONNECTION_IP', 'HTTP_X_REAL_IP'):
-            v = (m.get(h) or '').split(',')[0].strip()
-            if v:
-                return v
-
+        # The ORIGINAL visitor is the LEFTMOST X-Forwarded-For entry. Through the
+        # Cloudflare → Netlify (its own CF + AWS) → Render chain, CF-Connecting-IP,
+        # True-Client-IP and X-Nf-Client-Connection-Ip all resolve to an
+        # intermediate proxy (Netlify's Frankfurt egress) — verified: they gave a
+        # German AWS IP while XFF[0] was the real Turkcell IP. So trust the first
+        # PUBLIC X-Forwarded-For hop.
         xff = m.get('HTTP_X_FORWARDED_FOR', '') or ''
         for part in xff.split(','):
             ip = part.strip()
@@ -50,5 +47,12 @@ class RequestContextMiddleware:
                     return ip
             except ValueError:
                 continue
+
+        # Fallbacks for direct hits (no XFF): dedicated headers, then REMOTE_ADDR.
+        for h in ('HTTP_CF_CONNECTING_IP', 'HTTP_TRUE_CLIENT_IP',
+                  'HTTP_X_NF_CLIENT_CONNECTION_IP', 'HTTP_X_REAL_IP'):
+            v = (m.get(h) or '').split(',')[0].strip()
+            if v:
+                return v
 
         return xff.split(',')[0].strip() or m.get('REMOTE_ADDR', '')
