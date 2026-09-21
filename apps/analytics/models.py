@@ -38,6 +38,14 @@ class FileEvent(models.Model):
     referrer     = models.CharField(max_length=2048, blank=True, null=True)
     is_bot       = models.BooleanField(default=False)
 
+    # IP intelligence (ip-api.com) — ported from Linksterr's gateway
+    isp             = models.CharField(max_length=128, blank=True, null=True)
+    is_proxy        = models.BooleanField(default=False, db_index=True)
+    is_vpn          = models.BooleanField(default=False, db_index=True)
+    is_hosting      = models.BooleanField(default=False)
+    # residential | mobile | datacenter | proxy | vpn | unknown
+    connection_type = models.CharField(max_length=16, blank=True, null=True)
+
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:

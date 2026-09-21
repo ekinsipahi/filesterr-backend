@@ -108,12 +108,9 @@ class BotProxyDetectionService:
                 score += 20
                 is_proxy = True
 
-            # X-Forwarded-For with 2+ IPs = proxy chain
-            xff = meta.get('HTTP_X_FORWARDED_FOR', '')
-            if xff and ',' in xff:
-                signals.append('xff_chain')
-                score += 15
-                is_proxy = True
+            # NOTE: an X-Forwarded-For *chain* is NOT a proxy signal here — every
+            # request arrives via the Netlify → Render reverse proxy, so XFF
+            # always has multiple hops. Flagging it made every visitor a "proxy".
 
             # Proxy-Connection header = transparent proxy
             if meta.get('HTTP_PROXY_CONNECTION'):
@@ -131,10 +128,19 @@ class BotProxyDetectionService:
             signals.append('cf_warp')
             score += 10
 
-        # ── 5. DataCenter IP check (placeholder for ASN lookup) ─────────────
-        # TODO: integrate MaxMind ASN DB or IPInfo to check datacenter ranges
-        if self._is_datacenter_ip(meta.get('REMOTE_ADDR', '')):
-            signals.append('datacenter_ip')
+        # ── 5. IP intelligence (ip-api) on the REAL client IP ───────────────
+        # Never REMOTE_ADDR — that's our reverse-proxy's datacenter IP, which
+        # used to flag EVERY visitor as datacenter/proxy. ip-api returns accurate
+        # proxy / hosting flags for the actual visitor. Cached per IP.
+        from apps.core.services.geoip import lookup as _geo_lookup
+        geo = _geo_lookup(getattr(request, 'client_ip', '') or meta.get('REMOTE_ADDR', ''))
+        request.geo = geo  # reused by analytics event recording (no second lookup)
+        if geo.get('proxy'):
+            signals.append('ipapi_proxy')
+            score += 30
+            is_proxy = True
+        if geo.get('hosting'):
+            signals.append('ipapi_hosting')
             score += 20
             is_proxy = True
 

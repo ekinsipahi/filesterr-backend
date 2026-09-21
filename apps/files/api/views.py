@@ -845,18 +845,29 @@ def _record_event(request, file_obj, event_type: str):
         ) if ua_obj else 'unknown'
         referrer  = request.META.get('HTTP_REFERER', '')[:2048] or None
 
-        country = (request.META.get('HTTP_CF_IPCOUNTRY', '') or '')[:2].upper() or None
+        # Real geo + proxy/VPN via ip-api on the ACTUAL client IP (reuse the
+        # lookup bot detection may have already cached on request.geo).
+        from apps.core.services.geoip import lookup as _geo_lookup, classify as _geo_classify
+        ip  = getattr(request, 'client_ip', None)
+        geo = getattr(request, 'geo', None) or _geo_lookup(ip or '')
+        cls = _geo_classify(geo)
         FileEvent.objects.create(
             file=file_obj,
             fingerprint=fp_obj,
             event_type=event_type,
-            ip_address=getattr(request, 'client_ip', None),
-            country_code=country,
+            ip_address=ip,
+            country_code=geo.get('country_code'),
+            city=geo.get('city'),
+            isp=geo.get('isp'),
             device_type=device,
             browser=str(ua_obj.browser.family) if ua_obj else None,
             os=str(ua_obj.os.family) if ua_obj else None,
             referrer=referrer,
             is_bot=bool(ua_obj and ua_obj.is_bot),
+            is_proxy=bool(geo.get('proxy')),
+            is_vpn=cls['is_vpn'],
+            is_hosting=bool(geo.get('hosting')),
+            connection_type=cls['connection_type'],
         )
     except Exception:
         pass
