@@ -23,7 +23,7 @@ import logging
 from datetime import date
 
 from django.core.cache import cache
-from django.db.models import F, Sum
+from django.db.models import F, Q, Sum
 
 logger = logging.getLogger(__name__)
 
@@ -91,9 +91,11 @@ def _get_storage_gb() -> float:
     try:
         from apps.files.models import File
         from apps.users.models import User
+        # Exclude comp/unlimited accounts (premium+ with no expiry) AND any
+        # admin/staff account — the admin's own uploads must never count toward
+        # the free/anon ceiling, whatever their plan_expires_at is.
         comp_ids = User.objects.filter(
-            plan__in=list(_PLAN_PRICES),
-            plan_expires_at__isnull=True,
+            Q(plan__in=list(_PLAN_PRICES), plan_expires_at__isnull=True) | Q(is_staff=True)
         ).values_list('id', flat=True)
         total = (
             File.objects
@@ -125,7 +127,7 @@ def _get_monthly_mrr() -> float:
             plan__in=list(_PLAN_PRICES),
             plan_expires_at__isnull=False,        # comp/unlimited grants don't count
             plan_expires_at__gt=timezone.now(),   # only currently-active subscriptions
-        ).values_list('plan', flat=True)
+        ).exclude(is_staff=True).values_list('plan', flat=True)   # admins don't count
         mrr = sum(_PLAN_PRICES.get(p, 0) for p in users)
         cache.set(cache_key, mrr, timeout=_BUDGET_CACHE_TTL)
         return mrr
