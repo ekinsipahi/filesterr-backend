@@ -248,13 +248,17 @@ class VisitorAnalyticsView(APIView):
             total_views=Count('id', filter=Q(event_type='view')),
             total_dl=Count('id', filter=Q(event_type='download')),
             bot_count=Count('id', filter=Q(is_bot=True)),
-            proxy_count=Count('id', filter=Q(fingerprint__is_proxy=True)),
+            proxy_count=Count('id', filter=Q(is_proxy=True)),
+            vpn_count=Count('id', filter=Q(is_vpn=True)),
+            hosting_count=Count('id', filter=Q(is_hosting=True)),
         )
         total_events = overview_agg['total_events']
         total_views  = overview_agg['total_views']
         total_dl     = overview_agg['total_dl']
         bot_count    = overview_agg['bot_count']
         proxy_count  = overview_agg['proxy_count']
+        vpn_count    = overview_agg['vpn_count']
+        hosting_count = overview_agg['hosting_count']
 
         unique_fps = base_qs.filter(
             fingerprint__isnull=False
@@ -307,34 +311,46 @@ class VisitorAnalyticsView(APIView):
         )
         fps = DeviceFingerprint.objects.filter(pk__in=recent_fp_ids)
 
-        # Map fingerprint → latest country + event count
-        fp_extra = defaultdict(lambda: {'country': None, 'event_count': 0})
+        # Map fingerprint → latest event's IP-intelligence (accurate ip-api data)
+        # + total event count. First row per fp (ordered -created_at) is newest.
+        fp_extra = {}
         for ev in base_qs.filter(fingerprint_id__in=recent_fp_ids).values(
-            'fingerprint_id', 'country_code', 'created_at'
+            'fingerprint_id', 'country_code', 'city', 'isp', 'connection_type',
+            'is_vpn', 'is_proxy', 'is_bot', 'created_at',
         ).order_by('-created_at'):
             fid = str(ev['fingerprint_id'])
+            if fid not in fp_extra:
+                fp_extra[fid] = {
+                    'country': ev['country_code'], 'city': ev['city'], 'isp': ev['isp'],
+                    'connection_type': ev['connection_type'],
+                    'is_vpn': bool(ev['is_vpn']), 'is_proxy': bool(ev['is_proxy']),
+                    'is_bot': bool(ev['is_bot']), 'event_count': 0,
+                }
             fp_extra[fid]['event_count'] += 1
-            if not fp_extra[fid]['country']:
-                fp_extra[fid]['country'] = ev['country_code']
 
         recent_visitors = []
         for fp in fps:
-            extra = fp_extra[str(fp.pk)]
+            extra = fp_extra.get(str(fp.pk), {})
             signals = []
-            if fp.is_bot:   signals.append('bot')
-            if fp.is_proxy: signals.append('proxy')
-            if fp.risk_score >= 60: signals.append('high_risk')
+            if extra.get('is_bot'):     signals.append('bot')
+            if extra.get('is_vpn'):     signals.append('vpn')
+            elif extra.get('is_proxy'): signals.append('proxy')
+            if fp.risk_score >= 60:     signals.append('high_risk')
             recent_visitors.append({
-                'visitor_id':  str(fp.visitor_id),
+                'visitor_id':   str(fp.visitor_id),
                 'is_returning': fp.seen_count > 1,
-                'is_bot':       fp.is_bot,
-                'is_proxy':     fp.is_proxy,
+                'is_bot':       bool(extra.get('is_bot')),
+                'is_proxy':     bool(extra.get('is_proxy')),
+                'is_vpn':       bool(extra.get('is_vpn')),
+                'connection_type': extra.get('connection_type'),
+                'isp':          extra.get('isp'),
                 'risk_score':   fp.risk_score,
                 'device':       fp.ua_device,
                 'browser':      fp.ua_browser,
                 'os':           fp.ua_os,
-                'country_code': extra['country'],
-                'event_count':  extra['event_count'],
+                'country_code': extra.get('country'),
+                'city':         extra.get('city'),
+                'event_count':  extra.get('event_count', 0),
                 'last_seen':    fp.last_seen_at.isoformat(),
                 'signals':      signals,
             })
@@ -351,6 +367,25 @@ class VisitorAnalyticsView(APIView):
             for r in top_files_raw
         ]
 
+        # ── Connection type breakdown (residential/mobile/datacenter/vpn/proxy) ─
+        conn_raw = (
+            base_qs.filter(connection_type__isnull=False).exclude(connection_type='')
+            .values('connection_type').annotate(count=Count('id')).order_by('-count')
+        )
+        connections = {r['connection_type']: r['count'] for r in conn_raw}
+
+        # ── Top ISPs / networks ────────────────────────────────────────────────
+        isps_raw = (
+            base_qs.filter(isp__isnull=False).exclude(isp='')
+            .values('isp').annotate(count=Count('id')).order_by('-count')[:10]
+        )
+        top_isps = [{'isp': r['isp'], 'count': r['count']} for r in isps_raw]
+
+        def _pct(n):
+            return round(n / total_events * 100, 1) if total_events else 0
+
+        clean_count = max(0, total_events - bot_count - proxy_count)
+
         return Response({
             'period_days': days,
             'overview': {
@@ -360,13 +395,20 @@ class VisitorAnalyticsView(APIView):
                 'returning_visitors': returning_fps,
                 'returning_rate_pct': returning_rate,
                 'bot_count':         bot_count,
-                'bot_pct':           round(bot_count / total_events * 100, 1) if total_events else 0,
+                'bot_pct':           _pct(bot_count),
                 'proxy_count':       proxy_count,
-                'proxy_pct':         round(proxy_count / total_events * 100, 1) if total_events else 0,
+                'proxy_pct':         _pct(proxy_count),
+                'vpn_count':         vpn_count,
+                'vpn_pct':           _pct(vpn_count),
+                'hosting_count':     hosting_count,
+                'clean_count':       clean_count,
+                'clean_pct':         _pct(clean_count),
             },
             'heatmap':         heatmap,
             'countries':       countries,
             'devices':         devices,
+            'connections':     connections,
+            'top_isps':        top_isps,
             'recent_visitors': recent_visitors,
             'top_files':       top_files,
         })
