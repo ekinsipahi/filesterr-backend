@@ -82,12 +82,25 @@ def _get_monthly_uploads() -> int:
 
 
 def _get_storage_gb() -> float:
-    """Sum of all active file sizes in GB."""
+    """Sum of active file sizes in GB, EXCLUDING comp/unlimited accounts.
+
+    Comp accounts (premium+ with no expiry — e.g. the admin) are invisible to
+    the capacity guard: their storage must not eat into the free-tier ceiling or
+    block free users. Matches their exclusion from _get_monthly_mrr.
+    """
     try:
         from apps.files.models import File
-        total = File.objects.filter(
-            status__in=('ready', 'claimed'),
-        ).aggregate(s=Sum('size'))['s'] or 0
+        from apps.users.models import User
+        comp_ids = User.objects.filter(
+            plan__in=list(_PLAN_PRICES),
+            plan_expires_at__isnull=True,
+        ).values_list('id', flat=True)
+        total = (
+            File.objects
+            .filter(status__in=('ready', 'claimed'))
+            .exclude(owner_id__in=comp_ids)
+            .aggregate(s=Sum('size'))['s'] or 0
+        )
         return total / (1024 ** 3)
     except Exception:
         return 0.0

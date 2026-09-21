@@ -270,9 +270,12 @@ class FileUploadView(APIView):
             mediafire_account=mediafire_account,
         )
 
-        # Track monthly Class A op for R2 budget accounting
-        from apps.core.services.r2_capacity import increment_upload_counter
-        increment_upload_counter()
+        # Track monthly Class A op for R2 budget accounting — only free/anon
+        # uploads count toward the free-tier ceiling. Premium/comp (incl. admin)
+        # uploads are excluded so they never inflate the counter or block free users.
+        if plan_slug in ('anonymous', 'free'):
+            from apps.core.services.r2_capacity import increment_upload_counter
+            increment_upload_counter()
 
         return Response(
             FileDetailSerializer(file_obj, context={'request': request}).data,
