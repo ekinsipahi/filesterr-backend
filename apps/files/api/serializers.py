@@ -60,6 +60,45 @@ class FileDetailSerializer(serializers.ModelSerializer):
         return _fmt_size(obj.size)
 
 
+class FilePublicSerializer(serializers.ModelSerializer):
+    """
+    What ANYONE holding a share link may see (GET /files/public/<token>/).
+    SECURITY: never the uploader's email, the internal file id (it unlocks the
+    private /files/<id>/ endpoints), status or folder.
+    `ads` = this file's download page carries ads/gates (owner is not on a paid plan).
+    """
+    share_url    = serializers.SerializerMethodField()
+    is_expired   = serializers.BooleanField(read_only=True)
+    size_display = serializers.SerializerMethodField()
+    ads          = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = File
+        fields = (
+            'original_name', 'mime_type', 'size', 'size_display',
+            'share_token', 'share_url', 'download_count', 'expires_at', 'is_expired',
+            'is_password_protected', 'is_one_time', 'created_at', 'ads',
+        )
+        read_only_fields = fields
+
+    def get_share_url(self, obj):
+        request = self.context.get('request')
+        base = f'{request.scheme}://{request.get_host()}' if request else getattr(settings, 'FRONTEND_URL', '')
+        return f'{base}/f/{obj.share_token}'
+
+    def get_size_display(self, obj):
+        return _fmt_size(obj.size)
+
+    def get_ads(self, obj):
+        return file_has_ads(obj)
+
+
+def file_has_ads(file_obj) -> bool:
+    """Premium owners buy an ad-free, gate-free download page for their visitors."""
+    plan = getattr(file_obj.owner, 'plan', 'free') if file_obj.owner_id else 'anonymous'
+    return bool(settings.PLAN_CONFIG.get(plan, settings.PLAN_CONFIG['free']).get('ads', True))
+
+
 class FileListSerializer(serializers.ModelSerializer):
     share_url    = serializers.SerializerMethodField()
     size_display = serializers.SerializerMethodField()

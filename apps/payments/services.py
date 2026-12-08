@@ -84,8 +84,15 @@ def verify_ipn_signature(raw_body: bytes, sig_header: str) -> bool:
     """
     secret = getattr(settings, 'NOWPAYMENTS_IPN_SECRET', '')
     if not secret:
-        logger.warning('NOWPAYMENTS_IPN_SECRET not set — skipping IPN verification')
-        return True  # allow through in dev
+        # SECURITY: fail CLOSED. Skipping verification let a forged IPN activate
+        # a paid plan whenever the secret was missing from the environment.
+        if getattr(settings, 'DEBUG', False):
+            logger.warning('NOWPAYMENTS_IPN_SECRET not set — DEBUG only: skipping IPN verification')
+            return True
+        logger.error('NOWPAYMENTS_IPN_SECRET not set — rejecting IPN')
+        return False
+    if not sig_header:
+        return False
 
     try:
         body_dict  = json.loads(raw_body)

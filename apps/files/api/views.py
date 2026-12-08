@@ -26,6 +26,7 @@ from apps.files.api.serializers import (
     FileUploadSerializer,
     FolderSerializer,
     FileDetailSerializer,
+    FilePublicSerializer,
     FileListSerializer,
     ClaimFilesSerializer,
 )
@@ -48,6 +49,23 @@ def _verify_turnstile(token: str, ip: str | None) -> bool:
             return json.loads(r.read()).get('success', False)
     except Exception:
         return False
+
+
+def _can_manage_file(request, file_obj) -> bool:
+    """
+    SECURITY (2026-12-09 IDOR fix): who may read/delete a file through the
+    private endpoints.
+      * owned file      → only its owner.
+      * anonymous file  → only the device that uploaded it (fingerprint match),
+                          whether or not that device is logged in now.
+    Previously ANY logged-in user passed for anonymous files because the check
+    was `if file_obj.owner_id and owner != user` (owner_id None → allowed).
+    """
+    user = getattr(request, 'user', None)
+    if file_obj.owner_id:
+        return bool(user and user.is_authenticated and str(file_obj.owner_id) == str(user.pk))
+    fp_hash = getattr(request, 'fingerprint', None)
+    return bool(fp_hash and file_obj.fingerprint_id and file_obj.fingerprint.fp_hash == fp_hash)
 
 
 def _get_plan_config(request):
@@ -332,19 +350,11 @@ class FileDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        if request.user and request.user.is_authenticated:
-            if file_obj.owner_id and str(file_obj.owner_id) != str(request.user.pk):
-                return None, Response(
-                    {'error': {'code': 'forbidden', 'message': 'Access denied.'}},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-        else:
-            fp_hash = getattr(request, 'fingerprint', None)
-            if not fp_hash or not file_obj.fingerprint or file_obj.fingerprint.fp_hash != fp_hash:
-                return None, Response(
-                    {'error': {'code': 'forbidden', 'message': 'Access denied.'}},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+        if not _can_manage_file(request, file_obj):
+            return None, Response(
+                {'error': {'code': 'forbidden', 'message': 'Access denied.'}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         return file_obj, None
 
@@ -398,7 +408,8 @@ class FilePublicInfoView(APIView):
 
         _record_event(request, file_obj, 'view')
 
-        return Response(FileDetailSerializer(file_obj, context={'request': request}).data)
+        # SECURITY: public serializer — no uploader email / internal id.
+        return Response(FilePublicSerializer(file_obj, context={'request': request}).data)
 
 
 class FileDownloadView(APIView):
@@ -522,24 +533,11 @@ class FileDeleteByTokenView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        if request.user and request.user.is_authenticated:
-            if file_obj.owner_id and str(file_obj.owner_id) != str(request.user.pk):
-                return Response(
-                    {'error': {'code': 'forbidden', 'message': 'Access denied.'}},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-        else:
-            # Anonymous: must match the fingerprint that uploaded the file
-            fp_hash = getattr(request, 'fingerprint', None)
-            if (
-                not fp_hash
-                or not file_obj.fingerprint
-                or file_obj.fingerprint.fp_hash != fp_hash
-            ):
-                return Response(
-                    {'error': {'code': 'forbidden', 'message': 'You can only delete files you uploaded.'}},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+        if not _can_manage_file(request, file_obj):
+            return Response(
+                {'error': {'code': 'forbidden', 'message': 'You can only delete files you uploaded.'}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         _delete_from_storage(file_obj)
         file_obj.status = File.Status.DELETED

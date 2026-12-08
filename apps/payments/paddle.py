@@ -96,8 +96,14 @@ def get_portal_url(user) -> str | None:
 def verify_signature(raw_body: bytes, signature_header: str) -> bool:
     secret = getattr(settings, 'PADDLE_WEBHOOK_SECRET', '')
     if not secret:
-        logger.warning('PADDLE_WEBHOOK_SECRET not set — skipping signature check')
-        return True
+        # SECURITY: fail CLOSED — an unsigned webhook can grant any user a plan.
+        if getattr(settings, 'DEBUG', False):
+            logger.warning('PADDLE_WEBHOOK_SECRET not set — DEBUG only: skipping signature check')
+            return True
+        logger.error('PADDLE_WEBHOOK_SECRET not set — rejecting webhook')
+        return False
+    if not signature_header:
+        return False
 
     try:
         parts = dict(part.split('=', 1) for part in signature_header.split(';'))
@@ -105,6 +111,12 @@ def verify_signature(raw_body: bytes, signature_header: str) -> bool:
         h1 = parts.get('h1', '')
         if not ts or not h1:
             logger.warning('Paddle-Signature header malformed: %s', signature_header)
+            return False
+        # Replay protection: Paddle signs with the current unix time; refuse
+        # anything older/newer than 5 minutes so a captured webhook can't be resent.
+        import time as _time
+        if abs(_time.time() - int(ts)) > 300:
+            logger.warning('Paddle-Signature timestamp outside tolerance: ts=%s', ts)
             return False
 
         signed = f'{ts}:{raw_body.decode()}'
