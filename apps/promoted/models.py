@@ -248,6 +248,10 @@ class PromotedExposure(models.Model):
                                     help_text="keystrokes.ms.pasted — how the username was entered")
     turnstile    = models.CharField(max_length=8, blank=True, default="", help_text="ok | fail | skip")
     premium_clicked_at = models.DateTimeField(null=True, blank=True)
+    # Visible seconds on the download page since the gate was shown (FollowGate beacon). Linksterr counts an
+    # uploader's visitor only with dwell >= 5 s or an early Follow tap. One value per UTC day (dwell_at's day).
+    dwell_sec = models.PositiveSmallIntegerField(null=True, blank=True)
+    dwell_at  = models.DateTimeField(null=True, blank=True)
     # Bumped on every change (services.py sets it explicitly — queryset.update() skips auto_now);
     # apps/promoted/linksterr.py pushes rows changed since its cursor to Linksterr.
     updated_at = models.DateTimeField(default=timezone.now, db_index=True)
@@ -278,3 +282,53 @@ class PromotedSyncState(models.Model):
     @classmethod
     def put(cls, key: str, value: str) -> None:
         cls.objects.update_or_create(key=key, defaults={"value": value})
+
+
+class PartnerIdMap(models.Model):
+    """Pseudonymous id we sent Linksterr (HMAC, see linksterr.partner_id) → our own object, so pulled
+    earnings rows can be joined back to a user / file. Written when an event carrying the id is pushed."""
+    KINDS = (("owner", "Owner"), ("file", "File"))
+    kind      = models.CharField(max_length=8, choices=KINDS)
+    hash      = models.CharField(max_length=32, unique=True)
+    object_id = models.CharField(max_length=64)
+
+    class Meta:
+        db_table = "promoted_partner_id_map"
+
+    def __str__(self):
+        return f"{self.kind}:{self.hash[:8]}"
+
+
+class UploaderEarning(models.Model):
+    """Uploader earnings computed by Linksterr (GET partner/earnings/?date=), mirrored here.
+
+    Upsert key = Linksterr's row key. Only final rows belong in a balance (a shown amount never goes back);
+    non-final rows are "pending" and may change or disappear until Linksterr finalises the day (day + 2).
+    While `live` is false (shadow mode) nothing is shown to users and nothing is paid."""
+    date       = models.DateField(db_index=True)
+    owner_hash = models.CharField(max_length=32)
+    file_hash  = models.CharField(max_length=32, blank=True, default="")
+    country    = models.CharField(max_length=2, blank=True, default="")
+    campaign   = models.PositiveIntegerField()              # Linksterr campaign id
+    premium    = models.BooleanField(default=False)
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="uploader_earnings")
+    file  = models.ForeignKey("files.File", null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="uploader_earnings")
+    card_id    = models.PositiveIntegerField(null=True, blank=True)
+    visitors   = models.PositiveIntegerField(default=0)
+    taps       = models.PositiveIntegerField(default=0)
+    follows    = models.DecimalField(max_digits=12, decimal_places=4, default=0)
+    amount_usd = models.DecimalField(max_digits=14, decimal_places=6, default=0)
+    final      = models.BooleanField(default=False, db_index=True)
+    live       = models.BooleanField(default=False)
+    synced_at  = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "promoted_uploader_earnings"
+        unique_together = [("date", "owner_hash", "file_hash", "country", "campaign", "premium")]
+        indexes = [models.Index(fields=["owner", "date"])]
+
+    def __str__(self):
+        return f"{self.date} {self.owner_hash[:8]} ${self.amount_usd}"

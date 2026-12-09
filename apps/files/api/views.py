@@ -92,6 +92,13 @@ def _get_storage_used(user=None, fingerprint=None) -> int:
     return result or 0
 
 
+def _uploader_device(request) -> str:
+    """The follow-gate device cookie of the uploading browser ('' if absent or malformed)."""
+    from apps.promoted.services import DEVICE_COOKIE, _DEVICE_RE
+    raw = (request.COOKIES.get(DEVICE_COOKIE) or '').strip().lower()
+    return raw if _DEVICE_RE.match(raw) else ''
+
+
 def _get_or_create_fingerprint(request) -> DeviceFingerprint | None:
     """Resolve DeviceFingerprint from request. Returns None for authenticated users."""
     if request.user and request.user.is_authenticated:
@@ -286,6 +293,7 @@ class FileUploadView(APIView):
             storage_backend=storage_backend,
             mediafire_quickkey=mediafire_quickkey,
             mediafire_account=mediafire_account,
+            uploader_device=_uploader_device(request),
         )
 
         # Track monthly Class A op for R2 budget accounting — only free/anon

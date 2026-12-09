@@ -312,6 +312,9 @@ PROMOTED_PLATFORM_CHOICE = config('PROMOTED_PLATFORM_CHOICE', default=True, cast
 # Same value as PARTNER_SECRET_FILESTERR on Linksterr; backend-only, never in the frontend.
 LINKSTERR_PARTNER_URL    = config('LINKSTERR_PARTNER_URL',    default='https://linksterr.com')
 LINKSTERR_PARTNER_SECRET = config('LINKSTERR_PARTNER_SECRET', default='')
+# Optional key for the pseudonymous owner/file/device/IP ids sent to Linksterr (uploader earnings).
+# Empty → derived from SECRET_KEY (apps/promoted/linksterr._salt). Filesterr-only, never logged or sent.
+FILESTERR_ID_SALT = config('FILESTERR_ID_SALT', default='')
 
 # ── Ad Network Stats APIs ─────────────────────────────────────────────────────
 AD_STATS_ADSTERRA_KEY          = config('ADSTERRA_API_KEY',          default='')

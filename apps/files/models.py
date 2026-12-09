@@ -56,6 +56,9 @@ class File(UUIDModel, TimeStampedModel):
         on_delete=models.SET_NULL,
         related_name='files',
     )
+    # Gate device cookie (fstr_did) of the browser that uploaded the file: its own views of the
+    # download gate are reported to Linksterr without an owner, so an uploader never pays themself.
+    uploader_device = models.CharField(max_length=32, blank=True, default='')
 
     # Organisation (premium+ only)
     folder = models.ForeignKey(

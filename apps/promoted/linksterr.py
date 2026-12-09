@@ -24,24 +24,33 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
-from datetime import timedelta
+from datetime import timedelta, timezone as dt_timezone
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
 import requests
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
-from .models import PromotedCampaign, PromotedExposure, PromotedSyncState
+from .models import PartnerIdMap, PromotedCampaign, PromotedExposure, PromotedSyncState, UploaderEarning
 
 logger = logging.getLogger(__name__)
 
 PARTNER = "filesterr"
 CAMPAIGNS_PATH = "/user-api/v1/partner/campaigns/"
 EVENTS_PATH = "/user-api/v1/partner/events/"
+EARNINGS_PATH = "/user-api/v1/partner/earnings/"   # ?date= is part of the signed path (Linksterr signs path+query)
+MIN_DWELL_SEC = 5          # Linksterr rates.min_dwell_sec — a shorter dwell is not sent (it would count as none anyway)
+EARNING_PLANS = {"free", "premium", "pro", "promax"}
+EARNINGS_DAYS = 90         # Linksterr serves the last 90 days
+_HEX32 = re.compile(r"^[0-9a-f]{32}$")
 NOTE = "linksterr:"
 BATCH = 500
 TIMEOUT = (5, 20)
@@ -51,7 +60,9 @@ LOCK_TTL = 10 * 60
 
 
 class PartnerError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def _base() -> str:
@@ -93,7 +104,7 @@ def _request(method: str, path: str, payload=None) -> dict:
     r = requests.request(method, _base() + path, data=body or None, headers=headers, timeout=TIMEOUT,
                          allow_redirects=False)
     if r.status_code >= 300:
-        raise PartnerError(f"{method} {path} → HTTP {r.status_code}: {r.text[:300]}")
+        raise PartnerError(f"{method} {path} → HTTP {r.status_code}: {r.text[:300]}", status=r.status_code)
     return r.json()
 
 
@@ -187,11 +198,68 @@ def run_mirror() -> dict | None:
         _unlock("mirror")
 
 
+# ── pseudonymous ids (uploader earnings) ─────────────────────────────────────
+def _salt() -> str:
+    """Key for the pseudonymous partner ids: FILESTERR_ID_SALT when set, otherwise derived from SECRET_KEY
+    (already secret and stable on Render), so uploader earnings need no extra env. Never logged or sent.
+    Changing the key changes every id; PartnerIdMap still maps rows pulled under the old one."""
+    explicit = (getattr(settings, "FILESTERR_ID_SALT", "") or "").strip()
+    if explicit:
+        return explicit
+    try:
+        secret = settings.SECRET_KEY or ""
+    except ImproperlyConfigured:                # Django refuses an empty SECRET_KEY on read
+        secret = ""
+    if not secret:
+        return ""
+    return hmac.new(secret.encode(), b"filesterr/partner-id-salt/v1", hashlib.sha256).hexdigest()
+
+
+def partner_id(kind: str, value) -> str:
+    """32 lowercase hex = HMAC-SHA256(_salt(), "kind:value"). Linksterr can compare these ids but
+    never reverse them; '' without a salt or a value. The salt never leaves this server."""
+    salt = _salt()
+    if not salt or value in (None, ""):
+        return ""
+    return hmac.new(salt.encode(), f"{kind}:{value}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def earning_owner(e):
+    """The uploader who earns from this exposure, or None: upload gate, file without an account owner,
+    or the owner looking at their own file (logged in, or the browser that uploaded it)."""
+    f = e.file
+    if e.placement != "download" or f is None or not f.owner_id:
+        return None
+    if e.user_id and e.user_id == f.owner_id:
+        return None
+    if f.uploader_device and f.uploader_device == e.device:
+        return None
+    return f.owner
+
+
+def identity_fields(e) -> dict:
+    """owner/file/device/ip/plan — identical on every event of one exposure (Linksterr groups by them).
+    The IP id is keyed with the impression's UTC day, so it changes daily and cannot track anyone."""
+    if not _salt():
+        return {}
+    owner = earning_owner(e)
+    plan = (getattr(owner, "plan", "") or "") if owner else ""
+    day = e.first_shown_at.astimezone(dt_timezone.utc).date().isoformat()
+    return {
+        "owner": partner_id("owner", owner.pk) if owner else "",
+        "file": partner_id("file", e.file_id) if owner else "",
+        "device": partner_id("device", e.device),
+        "ip": partner_id("ip", f"{day}:{e.ip_address}") if e.ip_address else "",
+        "plan": plan if plan in EARNING_PLANS else "",
+    }
+
+
 # ── push: exposure ledger → events ───────────────────────────────────────────
 def exposure_events(e) -> list:
     """The events one exposure row stands for (ids are stable → safe to resend)."""
     cid = e.campaign.linksterr_id
-    base = {"campaign": cid, "placement": e.placement, "country": e.country or "", "clean": bool(e.counted)}
+    base = {"campaign": cid, "placement": e.placement, "country": e.country or "", "clean": bool(e.counted),
+            **identity_fields(e)}
     out = [{"id": f"fx{e.pk}:impression", "type": "impression", "at": e.first_shown_at.isoformat(), **base}]
     if e.clicked_at:
         out.append({"id": f"fx{e.pk}:click", "type": "click", "at": e.clicked_at.isoformat(), **base})
@@ -204,40 +272,62 @@ def exposure_events(e) -> list:
                     "clean": bool(e.confirm_counted)})
     if e.premium_clicked_at:
         out.append({"id": f"fx{e.pk}:premium", "type": "premium", "at": e.premium_clicked_at.isoformat(), **base})
+    if e.dwell_at and (e.dwell_sec or 0) >= MIN_DWELL_SEC:
+        day = e.dwell_at.astimezone(dt_timezone.utc).date().isoformat()
+        out.append({"id": f"fx{e.pk}:dwell:{day}", "type": "dwell", "at": e.dwell_at.isoformat(),
+                    "seconds": min(3600, int(e.dwell_sec)), **base})
     return out
+
+
+def _remember_ids(exposures: list) -> None:
+    """hash → our id for the owners/files these events name, so pulled earnings can be joined back."""
+    rows = {}
+    for e in exposures:
+        owner = earning_owner(e)
+        if owner is None:
+            continue
+        rows[partner_id("owner", owner.pk)] = ("owner", str(owner.pk))
+        rows[partner_id("file", e.file_id)] = ("file", str(e.file_id))
+    rows.pop("", None)
+    if rows:
+        PartnerIdMap.objects.bulk_create(
+            [PartnerIdMap(hash=h, kind=k, object_id=o) for h, (k, o) in rows.items()], ignore_conflicts=True)
 
 
 def push_events(since=None, dry_run: bool = False) -> dict:
     """Send every exposure changed since the cursor; the cursor moves only after Linksterr accepts."""
     raw = PromotedSyncState.get(CURSOR_KEY)
     cursor = since or (parse_datetime(raw) if raw else None)
-    qs = (PromotedExposure.objects.select_related("campaign")
+    qs = (PromotedExposure.objects.select_related("campaign", "file", "file__owner")
           .filter(campaign__linksterr_id__isnull=False).order_by("updated_at", "pk"))
     if cursor:
         qs = qs.filter(updated_at__gte=cursor - CURSOR_OVERLAP)
     summary = {"exposures": 0, "events": 0, "accepted": 0, "duplicates": 0, "rejected": []}
-    batch, last_at = [], None
+    batch, exps, last_at = [], [], None
     for e in qs.iterator(chunk_size=500):
         evs = exposure_events(e)
         summary["exposures"] += 1
         summary["events"] += len(evs)
         batch += evs
+        exps.append(e)
         last_at = e.updated_at
         if len(batch) >= BATCH:
-            _send(batch, summary, dry_run)
+            _send(batch, summary, dry_run, exps)
             if not dry_run:
                 PromotedSyncState.put(CURSOR_KEY, last_at.isoformat())
-            batch = []
+            batch, exps = [], []
     if batch:
-        _send(batch, summary, dry_run)
+        _send(batch, summary, dry_run, exps)
     if last_at and not dry_run:
         PromotedSyncState.put(CURSOR_KEY, last_at.isoformat())
     return summary
 
 
-def _send(events: list, summary: dict, dry_run: bool) -> None:
+def _send(events: list, summary: dict, dry_run: bool, exposures=()) -> None:
     if dry_run:
         return
+    if _salt():
+        _remember_ids(list(exposures))      # before sending: a row can never come back unmapped
     res = _request("POST", EVENTS_PATH, {"events": events})
     summary["accepted"] += int(res.get("accepted") or 0)
     summary["duplicates"] += int(res.get("duplicates") or 0)
@@ -254,3 +344,112 @@ def run_push() -> dict | None:
         return push_events()
     finally:
         _unlock("push")
+
+
+# ── pull: uploader earnings computed by Linksterr ────────────────────────────
+def _hex(v) -> str:
+    v = (v or "").strip().lower() if isinstance(v, str) else ""
+    return v if _HEX32.match(v) else ""
+
+
+def _dec(v) -> Decimal:
+    try:
+        d = Decimal(str(v))
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal(0)
+    return d if d.is_finite() and d > 0 else Decimal(0)
+
+
+def _int(v) -> int:
+    try:
+        return max(0, int(v))
+    except (TypeError, ValueError):
+        return 0
+
+
+def earnings_dates(today=None) -> list:
+    """Today, yesterday and the day before (it turns final at day + 2), plus any day still pending here."""
+    today = today or timezone.now().astimezone(dt_timezone.utc).date()
+    days = {today - timedelta(days=i) for i in range(3)}
+    since = today - timedelta(days=EARNINGS_DAYS - 1)
+    days |= set(UploaderEarning.objects.filter(final=False, date__gte=since)
+                .values_list("date", flat=True).distinct())
+    return sorted(days)
+
+
+def store_earnings_day(day, rows: list, final: bool, live: bool) -> dict:
+    """Mirror one day. A final day already stored is never rewritten; on a pending day, rows Linksterr no
+    longer returns are deleted. Rows without an owner (amount 0) are not stored."""
+    out = {"stored": 0, "deleted": 0, "skipped": 0}
+    if UploaderEarning.objects.filter(date=day, final=True).exists():
+        out["skipped"] = len(rows)
+        return out
+    from apps.files.models import File
+    from django.contrib.auth import get_user_model
+    clean = []
+    for r in rows:
+        owner = _hex(r.get("owner"))
+        try:
+            campaign = int(r.get("campaign"))
+        except (TypeError, ValueError):
+            campaign = 0
+        if not owner or campaign <= 0:
+            out["skipped"] += 1
+            continue
+        clean.append((owner, _hex(r.get("file")), r, campaign))
+    ids = dict(PartnerIdMap.objects.filter(hash__in={h for o, f, _, _ in clean for h in (o, f) if h})
+               .values_list("hash", "object_id"))
+    users = {str(pk) for pk in get_user_model().objects.filter(
+        pk__in=[ids[o] for o, _, _, _ in clean if o in ids]).values_list("pk", flat=True)}
+    files = {str(pk) for pk in File.objects.filter(
+        pk__in=[ids[f] for _, f, _, _ in clean if f in ids]).values_list("pk", flat=True)}
+    keep = []
+    with transaction.atomic():
+        for owner, fhash, r, campaign in clean:
+            card = r.get("card_id")
+            obj, _ = UploaderEarning.objects.update_or_create(
+                date=day, owner_hash=owner, file_hash=fhash,
+                country=str(r.get("country") or "")[:2].upper(), campaign=campaign, premium=bool(r.get("premium")),
+                defaults={
+                    "owner_id": ids.get(owner) if ids.get(owner) in users else None,
+                    "file_id": ids.get(fhash) if ids.get(fhash) in files else None,
+                    "card_id": card if isinstance(card, int) and card > 0 else None,
+                    "visitors": _int(r.get("visitors")), "taps": _int(r.get("taps")),
+                    "follows": _dec(r.get("follows")), "amount_usd": _dec(r.get("amount_usd")),
+                    "final": final, "live": live,
+                })
+            keep.append(obj.pk)
+        out["deleted"] = UploaderEarning.objects.filter(date=day).exclude(pk__in=keep).delete()[0]
+    out["stored"] = len(keep)
+    return out
+
+
+def pull_earnings(dates=None, dry_run: bool = False) -> dict:
+    summary = {"days": [], "rows": 0, "stored": 0, "deleted": 0, "live": None}
+    for day in dates or earnings_dates():
+        res = _request("GET", f"{EARNINGS_PATH}?date={day.isoformat()}")
+        rows = res.get("rows") or []
+        final, live = bool(res.get("final")), bool(res.get("live"))
+        summary["days"].append(f"{day.isoformat()}{' final' if final else ''}")
+        summary["rows"] += len(rows)
+        summary["live"] = live
+        if not dry_run:
+            r = store_earnings_day(day, rows, final, live)
+            summary["stored"] += r["stored"]
+            summary["deleted"] += r["deleted"]
+    return summary
+
+
+def run_earnings() -> dict | None:
+    """Scheduled pull. A 404 means Linksterr has not deployed the earnings endpoint yet: nothing to do."""
+    if not enabled() or not _salt() or not _locked("earnings"):
+        return None
+    try:
+        return pull_earnings()
+    except PartnerError as exc:
+        if exc.status == 404:
+            logger.info("[LINKSTERR] earnings endpoint not available yet (404)")
+            return None
+        raise
+    finally:
+        _unlock("earnings")

@@ -23,7 +23,7 @@ import uuid
 from django.conf import settings
 from django.core import signing
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from .models import PromotedCampaign, PromotedDailyStat, PromotedExposure
@@ -390,6 +390,25 @@ def record_back(exposure, seconds) -> None:
     elif sec >= BACK_LIKELY_SEC:
         extra["back_likely"] = F("back_likely") + 1
     _bump(exposure, "", extra)
+
+
+DWELL_CAP_SEC = 3600
+
+
+def record_dwell(exposure, seconds) -> None:
+    """Visible seconds on the download page (FollowGate beacon). One value per UTC day: the first beacon of a
+    day starts it, later ones only raise it. Linksterr counts the uploader's visitor at >= 5 s."""
+    try:
+        sec = max(0, min(DWELL_CAP_SEC, int(float(seconds))))
+    except (TypeError, ValueError):
+        return
+    now = timezone.now()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)        # USE_TZ → UTC
+    qs = PromotedExposure.objects.filter(pk=exposure.pk)
+    if qs.filter(Q(dwell_at__isnull=True) | Q(dwell_at__lt=day_start)).update(
+            dwell_sec=sec, dwell_at=now, updated_at=now):
+        return
+    qs.filter(dwell_at__gte=day_start, dwell_sec__lt=sec).update(dwell_sec=sec, updated_at=now)
 
 
 def record_premium_click(exposure) -> None:

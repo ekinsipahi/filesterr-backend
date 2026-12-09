@@ -57,6 +57,14 @@ def _run_linksterr_push():
         logger.error('linksterr event push failed: %s', e)
 
 
+def _run_linksterr_earnings():
+    try:
+        from apps.promoted import linksterr
+        linksterr.run_earnings()
+    except Exception as e:
+        logger.error('linksterr earnings pull failed: %s', e)
+
+
 def start():
     """
     Start the background scheduler. Safe to call multiple times — won't
@@ -79,11 +87,14 @@ def start():
         replace_existing=True,
     )
 
-    # Promoted gate ⇄ Linksterr: mirror campaigns every 15 min, push gate events hourly.
+    # Promoted gate ⇄ Linksterr: mirror campaigns every 15 min, push gate events and pull earnings hourly.
     # Both are idempotent and take a cache lock, so several workers can't double-run them.
     _scheduler.add_job(_run_linksterr_mirror, CronTrigger(minute='*/15'), id='linksterr_mirror',
                        replace_existing=True)
     _scheduler.add_job(_run_linksterr_push, CronTrigger(minute=7), id='linksterr_push',
+                       replace_existing=True)
+    # Uploader earnings computed by Linksterr (shadow until it says live): hourly, after the push.
+    _scheduler.add_job(_run_linksterr_earnings, CronTrigger(minute=37), id='linksterr_earnings',
                        replace_existing=True)
 
     _scheduler.start()

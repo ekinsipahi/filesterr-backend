@@ -1,10 +1,12 @@
 """Follow gate (apps/promoted) — who sees it, ledger rules, counters, Linksterr protocol."""
 import hashlib
 import hmac
+import io
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone as dt_timezone
 from unittest import mock
 
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -14,7 +16,8 @@ from apps.users.models import User
 from apps.users.services import TokenService
 
 from . import linksterr, services
-from .models import PromotedCampaign, PromotedDailyStat, PromotedExposure, PromotedSyncState
+from .models import (PartnerIdMap, PromotedCampaign, PromotedDailyStat, PromotedExposure,
+                     PromotedSyncState, UploaderEarning)
 
 CHROME = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
           "Chrome/131.0.0.0 Safari/537.36")
@@ -298,10 +301,169 @@ class LinksterrSyncTests(TestCase):
         self.assertTrue(all(ev["campaign"] == 12 for ev in events))       # manual campaigns never leave
         confirm = next(ev for ev in events if ev["type"] == "confirm")
         self.assertEqual((confirm["username"], confirm["turnstile"], confirm["country"]), ("u.ser", "ok", "IT"))
-        self.assertNotIn("device", json.dumps(events))
+        self.assertNotIn("a" * 32, json.dumps(events))                    # only the keyed device id leaves
+        self.assertEqual({ev["device"] for ev in events}, {linksterr.partner_id("device", "a" * 32)})
         self.assertEqual(out["accepted"], 4)
         self.assertTrue(PromotedSyncState.get(linksterr.CURSOR_KEY))
         with mock.patch.object(linksterr, "_request") as req:          # nothing new → nothing sent
             PromotedExposure.objects.filter(pk=e.pk).update(updated_at=now - timedelta(hours=1))
             linksterr.push_events()
             req.assert_not_called()
+
+
+SALT = "s" * 40
+
+
+@override_settings(LINKSTERR_PARTNER_URL="https://linksterr.example", LINKSTERR_PARTNER_SECRET="k" * 40,
+                   FILESTERR_ID_SALT=SALT)
+class UploaderEarningsTests(TestCase):
+    """Filesterr side of uploader earnings: pseudonymous ids out, Linksterr's computed rows in."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(email="up@example.com", password="x" * 12, plan="premium")
+        self.file = File.objects.create(original_name="a.zip", size=1, status=File.Status.READY, owner=self.owner,
+                                        uploader_device="b" * 32)
+        self.c = campaign(linksterr_id=21, source="linksterr")
+
+    def _exposure(self, **kw):
+        d = dict(campaign=self.c, device="a" * 32, placement="download", country="DE", counted=True,
+                 file=self.file, ip_address="203.0.113.9")
+        d.update(kw)
+        return PromotedExposure.objects.create(**d)
+
+    def _push(self):
+        sent = []
+        with mock.patch.object(linksterr, "_request", side_effect=lambda m, p, payload=None: sent.append(payload)
+                               or {"accepted": len(payload["events"]), "duplicates": 0, "rejected": []}):
+            linksterr.push_events()
+        return [ev for b in sent for ev in b["events"]]
+
+    @staticmethod
+    def _h(kind, value):
+        return hmac.new(SALT.encode(), f"{kind}:{value}".encode(), hashlib.sha256).hexdigest()[:32]
+
+    def test_same_pseudonymous_ids_on_every_event_and_no_raw_values(self):
+        now = timezone.now()
+        e = self._exposure(clicked_at=now, back_sec=20, confirmed_at=now, confirm_counted=True, username="v.isitor")
+        events = self._push()
+        self.assertEqual(len(events), 4)
+        day = e.first_shown_at.astimezone(dt_timezone.utc).date().isoformat()
+        want = {"owner": self._h("owner", self.owner.pk), "file": self._h("file", self.file.pk),
+                "device": self._h("device", "a" * 32), "ip": self._h("ip", f"{day}:203.0.113.9"), "plan": "premium"}
+        for ev in events:
+            self.assertEqual({k: ev[k] for k in want}, want)
+        blob = json.dumps(events)
+        for raw in ("a" * 32, "203.0.113.9", str(self.file.pk), str(self.owner.pk), "a.zip"):
+            self.assertNotIn(raw, blob)
+        self.assertEqual(dict(PartnerIdMap.objects.values_list("hash", "object_id")),
+                         {want["owner"]: str(self.owner.pk), want["file"]: str(self.file.pk)})
+
+    def test_no_owner_for_own_views_upload_gate_and_anonymous_files(self):
+        anon = File.objects.create(original_name="b.zip", size=1, status=File.Status.READY)
+        cases = [
+            self._exposure(device="1" * 32, user=self.owner),                 # logged-in owner
+            self._exposure(device="b" * 32),                                  # the browser that uploaded it
+            self._exposure(device="2" * 32, placement="upload"),              # upload gate never earns
+            self._exposure(device="3" * 32, file=anon),                       # no account owner
+        ]
+        events = self._push()
+        self.assertEqual(len(events), len(cases))
+        for ev in events:
+            self.assertEqual((ev["owner"], ev["file"], ev["plan"]), ("", "", ""))
+            self.assertRegex(ev["device"], r"^[0-9a-f]{32}$")
+        self.assertFalse(PartnerIdMap.objects.exists())
+
+    def test_without_salt_nothing_extra_leaves(self):
+        self._exposure()
+        with mock.patch.object(linksterr, "_salt", return_value=""):
+            events = self._push()
+        self.assertFalse({"owner", "file", "device", "ip", "plan"} & set(events[0]))
+
+    def test_salt_derived_from_secret_key_when_unset(self):
+        with override_settings(FILESTERR_ID_SALT="", SECRET_KEY="s" * 50):
+            a = linksterr.partner_id("owner", 7)
+            self.assertEqual(a, linksterr.partner_id("owner", 7))           # stable
+            self.assertRegex(a, r"^[0-9a-f]{32}$")
+            self.assertNotEqual(linksterr._salt(), "s" * 50)                # SECRET_KEY itself is never the key
+        with override_settings(FILESTERR_ID_SALT="", SECRET_KEY="t" * 50):
+            self.assertNotEqual(a, linksterr.partner_id("owner", 7))
+        with override_settings(FILESTERR_ID_SALT="explicit", SECRET_KEY="s" * 50):
+            self.assertNotEqual(a, linksterr.partner_id("owner", 7))        # explicit salt wins
+
+    def test_dwell_beacon_one_value_per_day_sent_from_five_seconds(self):
+        e = self._exposure()
+        token = services.make_token(e)
+        client = APIClient()
+        url = "/api/v1/gate/dwell/"
+        self.assertEqual(client.post(url, {"t": token, "s": 3}, format="json").status_code, 204)
+        self.assertEqual([ev["type"] for ev in self._push()], ["impression"])      # < 5 s is not sent
+        client.post(url, {"t": token, "s": 8}, format="json")
+        client.post(url, {"t": token, "s": 4}, format="json")                      # never lowers the day's value
+        e.refresh_from_db()
+        self.assertEqual(e.dwell_sec, 8)
+        dwell = [ev for ev in self._push() if ev["type"] == "dwell"]
+        day = e.dwell_at.astimezone(dt_timezone.utc).date().isoformat()
+        self.assertEqual([(d["id"], d["seconds"]) for d in dwell], [(f"fx{e.pk}:dwell:{day}", 8)])
+        client.post(url, {"t": "forged", "s": 900}, format="json")
+        e.refresh_from_db()
+        self.assertEqual(e.dwell_sec, 8)
+
+    def test_pull_maps_rows_drops_vanished_pending_rows_and_never_rewrites_final_days(self):
+        self._exposure()
+        self._push()                                                            # writes the id map
+        oh, fh = self._h("owner", self.owner.pk), self._h("file", self.file.pk)
+        day = timezone.now().date() - timedelta(days=1)
+        row = {"owner": oh, "file": fh, "country": "DE", "campaign": 21, "card_id": 3, "premium": True,
+               "visitors": 40, "taps": 5, "follows": "2.4100", "amount_usd": "0.021300"}
+        stray = {**row, "country": "FR", "amount_usd": "0.5"}
+        nobody = {**row, "owner": "", "file": "", "country": "US"}
+        paths = []
+
+        def reply(rows, final):
+            return lambda m, p, payload=None: paths.append(p) or {"date": str(day), "final": final, "live": False,
+                                                                  "rows": rows}
+        with mock.patch.object(linksterr, "_request", side_effect=reply([row, stray, nobody], False)):
+            linksterr.pull_earnings(dates=[day])
+        self.assertEqual(paths, [f"{linksterr.EARNINGS_PATH}?date={day.isoformat()}"])   # query is signed
+        self.assertEqual(UploaderEarning.objects.count(), 2)                    # no-owner row not stored
+        e = UploaderEarning.objects.get(country="DE")
+        self.assertEqual((e.owner, e.file, e.visitors, str(e.amount_usd), e.final, e.live),
+                         (self.owner, self.file, 40, "0.021300", False, False))
+        with mock.patch.object(linksterr, "_request", side_effect=reply([row], True)):
+            linksterr.pull_earnings(dates=[day])
+        self.assertEqual(list(UploaderEarning.objects.values_list("country", "final")), [("DE", True)])
+        with mock.patch.object(linksterr, "_request", side_effect=reply([{**row, "amount_usd": "9"}], True)):
+            linksterr.pull_earnings(dates=[day])
+        self.assertEqual(str(UploaderEarning.objects.get().amount_usd), "0.021300")    # final day untouched
+
+    def test_earnings_dates_include_pending_days(self):
+        today = timezone.now().date()
+        UploaderEarning.objects.create(date=today - timedelta(days=9), owner_hash="c" * 32, campaign=1)
+        self.assertEqual(linksterr.earnings_dates(today),
+                         sorted({today, today - timedelta(days=1), today - timedelta(days=2),
+                                 today - timedelta(days=9)}))
+
+    def test_earnings_404_before_linksterr_deploys_is_quiet(self):
+        with mock.patch.object(linksterr, "_request",
+                               side_effect=linksterr.PartnerError("GET → HTTP 404", status=404)):
+            self.assertIsNone(linksterr.run_earnings())
+        with mock.patch.object(linksterr, "_request",
+                               side_effect=linksterr.PartnerError("GET → HTTP 500", status=500)):
+            with self.assertRaises(linksterr.PartnerError):
+                linksterr.run_earnings()
+        self.assertTrue(linksterr._locked("earnings"))                       # lock released both times
+
+    def test_sync_command_survives_missing_earnings_endpoint(self):
+        self._exposure()
+        def fake(method, path, payload=None):
+            if path.startswith(linksterr.EARNINGS_PATH):
+                raise linksterr.PartnerError("HTTP 404", status=404)
+            if method == "GET":
+                return {"campaigns": [{"id": 21, "name": "@brand", "status": "active", "platform": "instagram",
+                                       "cta_url": "https://instagram.com/brand"}]}
+            return {"accepted": len(payload["events"]), "duplicates": 0, "rejected": []}
+        out = io.StringIO()
+        with mock.patch.object(linksterr, "_request", side_effect=fake):
+            call_command("sync_linksterr", stdout=out)
+        self.assertIn('"accepted": 1,', out.getvalue().split("push:")[1])
+        self.assertIn('earnings: {"skipped"', out.getvalue())

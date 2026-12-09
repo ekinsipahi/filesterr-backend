@@ -178,6 +178,19 @@ class BackView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class DwellView(APIView):
+    """POST {t, s}: visible seconds on the download page since the gate was shown."""
+    authentication_classes = []
+    permission_classes     = [permissions.AllowAny]
+    throttle_classes       = [_BeaconThrottle]
+
+    def post(self, request):
+        exposure = services.exposure_from_token(request, request.data.get("t", ""))
+        if exposure is not None:
+            services.record_dwell(exposure, request.data.get("s"))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class PremiumClickView(APIView):
     authentication_classes = []
     permission_classes     = [permissions.AllowAny]
