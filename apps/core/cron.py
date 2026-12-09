@@ -42,6 +42,8 @@ SUPPORTED_TASKS = {
     # ads tasks kept callable but no longer scheduled
     'pull_ad_stats',
     'decay_bandit_params',
+    # promoted gate ⇄ Linksterr (also scheduled in-process, see apps/core/scheduler.py)
+    'sync_linksterr',
 }
 
 # daily_maintenance bunları bu sırayla çalıştırır:

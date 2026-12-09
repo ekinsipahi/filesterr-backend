@@ -34,6 +34,7 @@ LOCAL_APPS = [
     'apps.ads',
     'apps.payments',
     'apps.support',
+    'apps.promoted',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -299,6 +300,16 @@ NOWPAYMENTS_IPN_SECRET = config('NOWPAYMENTS_IPN_SECRET', default='')
 NOWPAYMENTS_PUBLIC_KEY = config('NOWPAYMENTS_PUBLIC_KEY', default='')
 NOWPAYMENTS_SANDBOX    = config('NOWPAYMENTS_SANDBOX',    default=True, cast=bool)
 SITE_URL               = config('SITE_URL', default='https://filesterr.com')
+
+# ── Promoted follow gate (apps/promoted) ─────────────────────────────────────
+# Download page of a non-premium uploader + after a free/anonymous upload: "follow this
+# account or get Premium". No live campaign → nothing changes (the ad flow stays).
+PROMOTED_GATE_ENABLED = config('PROMOTED_GATE_ENABLED', default=True, cast=bool)
+PROMOTED_TURNSTILE    = config('PROMOTED_TURNSTILE',    default=True, cast=bool)
+# Linksterr partner API (campaign hub + attribution). Empty secret → sync off.
+# Same value as PARTNER_SECRET_FILESTERR on Linksterr; backend-only, never in the frontend.
+LINKSTERR_PARTNER_URL    = config('LINKSTERR_PARTNER_URL',    default='https://linksterr.com')
+LINKSTERR_PARTNER_SECRET = config('LINKSTERR_PARTNER_SECRET', default='')
 
 # ── Ad Network Stats APIs ─────────────────────────────────────────────────────
 AD_STATS_ADSTERRA_KEY          = config('ADSTERRA_API_KEY',          default='')

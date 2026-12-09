@@ -39,8 +39,11 @@ class RecordEventView(APIView):
         if file_obj.is_expired:
             return Response(status=status.HTTP_204_NO_CONTENT)
 
-        if event_type == FileEvent.EventType.DOWNLOAD:
-            File.objects.filter(pk=file_obj.pk).update(download_count=file_obj.download_count + 1)
+        # 'view' is recorded by GET /files/public/<token>/ and 'download' by the download
+        # endpoint itself, server-side. Accepting them here too double-counted every
+        # download (old cached frontends still post them) — so only share_click is written.
+        if event_type != FileEvent.EventType.SHARE_CLICK:
+            return Response(status=status.HTTP_204_NO_CONTENT)
 
         from apps.core.models import DeviceFingerprint
         ua_obj  = getattr(request, 'user_agent', None)
@@ -335,13 +338,18 @@ class VisitorAnalyticsView(APIView):
 
         # ── Recent visitors (last 50 unique fingerprints with flags) ──────────
         from apps.core.models import DeviceFingerprint
-        recent_fp_ids = (
+        # DISTINCT + ORDER BY created_at selects created_at too, so the same visitor came back
+        # once per event and the list held far fewer than 50 people. Group per visitor instead.
+        from django.db.models import Max
+        recent_fp_ids = list(
             base_qs.filter(fingerprint__isnull=False)
-            .order_by('-created_at')
-            .values_list('fingerprint_id', flat=True)
-            .distinct()[:50]
+            .values('fingerprint_id')
+            .annotate(last=Max('created_at'))
+            .order_by('-last')
+            .values_list('fingerprint_id', flat=True)[:50]
         )
-        fps = DeviceFingerprint.objects.filter(pk__in=recent_fp_ids)
+        _order = {fid: i for i, fid in enumerate(recent_fp_ids)}
+        fps = sorted(DeviceFingerprint.objects.filter(pk__in=recent_fp_ids), key=lambda f: _order.get(f.pk, 99))
 
         # Map fingerprint → latest event's IP-intelligence (accurate ip-api data)
         # + total event count. First row per fp (ordered -created_at) is newest.
@@ -416,7 +424,8 @@ class VisitorAnalyticsView(APIView):
         def _pct(n):
             return round(n / total_events * 100, 1) if total_events else 0
 
-        clean_count = max(0, total_events - bot_count - proxy_count)
+        # an event can be bot AND proxy — subtracting both counts it twice; count clean rows directly
+        clean_count = base_qs.filter(is_bot=False, is_proxy=False, is_vpn=False, is_hosting=False).count()
 
         return Response({
             'period_days': days,

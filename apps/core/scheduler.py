@@ -41,6 +41,22 @@ def _run_daily_maintenance():
             logger.error('Scheduled daily_maintenance step %s failed: %s', step, e)
 
 
+def _run_linksterr_mirror():
+    try:
+        from apps.promoted import linksterr
+        linksterr.run_mirror()
+    except Exception as e:
+        logger.error('linksterr campaign mirror failed: %s', e)
+
+
+def _run_linksterr_push():
+    try:
+        from apps.promoted import linksterr
+        linksterr.run_push()
+    except Exception as e:
+        logger.error('linksterr event push failed: %s', e)
+
+
 def start():
     """
     Start the background scheduler. Safe to call multiple times — won't
@@ -63,8 +79,15 @@ def start():
         replace_existing=True,
     )
 
+    # Promoted gate ⇄ Linksterr: mirror campaigns every 15 min, push gate events hourly.
+    # Both are idempotent and take a cache lock, so several workers can't double-run them.
+    _scheduler.add_job(_run_linksterr_mirror, CronTrigger(minute='*/15'), id='linksterr_mirror',
+                       replace_existing=True)
+    _scheduler.add_job(_run_linksterr_push, CronTrigger(minute=7), id='linksterr_push',
+                       replace_existing=True)
+
     _scheduler.start()
-    logger.info('Background scheduler started (daily_maintenance=03:00 UTC)')
+    logger.info('Background scheduler started (daily_maintenance=03:00 UTC, linksterr sync)')
 
 
 def stop():

@@ -456,7 +456,8 @@ class FileDownloadView(APIView):
             if not updated:
                 raise Http404  # Another request already claimed this file
 
-        _record_event(request, file_obj, 'download')
+        # Download is recorded + counted only once a link is actually handed out
+        # (see _count_download below) — not on wrong password / missing object.
 
         # ?redirect=1 → 302 straight to the file (a shareable "direct download"
         # link). Without it, return JSON {url} for the frontend's <a href> flow.
@@ -478,6 +479,7 @@ class FileDownloadView(APIView):
                 direct_url = get_download_link(file_obj.mediafire_account, file_obj.mediafire_quickkey)
             except Exception:
                 raise Http404
+            _count_download(request, file_obj)
             if want_redirect:
                 return HttpResponseRedirect(direct_url)
             return Response({'url': direct_url}, status=status.HTTP_200_OK)
@@ -488,6 +490,8 @@ class FileDownloadView(APIView):
 
         # Frontend uses <a href=url> for the actual download — avoids CORS issues
         # that would arise if fetch() tried to read a cross-origin R2 response.
+        _count_download(request, file_obj)
+
         from apps.core.storage.r2 import R2Storage
         if isinstance(default_storage, R2Storage):
             signed_url = default_storage.generate_presigned_download_url(
@@ -828,6 +832,17 @@ class ZipBatchDownloadView(APIView):
 
 # ── helper ───────────────────────────────────────────────────────────────────
 
+def _count_download(request, file_obj):
+    """One real download: FileEvent row + atomic download_count (bots don't bump the public counter).
+    Previously the frontend ALSO posted a 'download' event (double rows) and that POST bumped
+    download_count non-atomically, before the download even started — wrong passwords included."""
+    from django.db.models import F
+    ua = getattr(request, 'user_agent', None)
+    if not (ua and ua.is_bot):
+        File.objects.filter(pk=file_obj.pk).update(download_count=F('download_count') + 1)
+    _record_event(request, file_obj, 'download')
+
+
 def _record_event(request, file_obj, event_type: str):
     """Fire-and-forget analytics event. Never raises."""
     try:
@@ -868,4 +883,5 @@ def _record_event(request, file_obj, event_type: str):
             connection_type=cls['connection_type'],
         )
     except Exception:
-        pass
+        # never break a download for analytics — but never hide the failure either
+        logger.exception('FileEvent %s for file %s could not be recorded', event_type, file_obj.pk)

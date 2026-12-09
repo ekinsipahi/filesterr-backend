@@ -1,0 +1,364 @@
+"""
+apps/promoted/services.py — who gets a gate, which campaign, and the counters.
+
+Selection follows Linksterr (gateway/promoted.py): campaigns targeting the visitor's
+country (or listing it as a priority country) come first, then global ones; inside a
+pool only the top `priority` tier competes (tier_first), weighted by priority × heat.
+
+One deliberate difference (owner 2026-12-09: "takip etmeden devam edemeyecek"):
+Linksterr moves on to another campaign once a device has *seen* one. Here a campaign
+that was shown but not confirmed comes back on reload, so reloading never skips the
+gate — but its impression is counted only once (the PromotedExposure row).
+A device that has confirmed every live campaign gets no gate.
+"""
+import logging
+import random
+import re
+import uuid
+
+from django.conf import settings
+from django.core import signing
+from django.db import IntegrityError, transaction
+from django.db.models import F
+from django.utils import timezone
+
+from .models import PromotedCampaign, PromotedDailyStat, PromotedExposure
+
+logger = logging.getLogger(__name__)
+
+PAID_PLANS = ("premium", "pro", "promax")
+PLACEMENTS = ("download", "upload")
+
+DEVICE_COOKIE = "fstr_did"
+DEVICE_COOKIE_MAX_AGE = 365 * 86400
+DONE_COOKIE = "fstr_promo_done"          # campaigns this browser confirmed (exclusion only)
+DONE_COOKIE_MAX_AGE = 180 * 86400
+_DEVICE_RE = re.compile(r"^[0-9a-f]{32}$")
+
+TOKEN_SALT = "filesterr.promoted.gate.v1"
+TOKEN_MAX_AGE = 12 * 3600
+
+BACK_BOUNCE_SEC = 3       # came back faster than this → did not follow
+BACK_LIKELY_SEC = 8       # stayed away at least this long → probably followed
+BACK_CAP_SEC = 120        # longer = got distracted; clipped
+
+
+def enabled() -> bool:
+    return bool(getattr(settings, "PROMOTED_GATE_ENABLED", True))
+
+
+# ── who is exempt ─────────────────────────────────────────────────────────────
+def visitor_is_premium(request) -> bool:
+    user = getattr(request, "user", None)
+    return bool(user and user.is_authenticated and getattr(user, "plan", "") in PAID_PLANS)
+
+
+def owner_is_premium(file_obj) -> bool:
+    from apps.files.api.serializers import file_has_ads
+    return file_obj is not None and not file_has_ads(file_obj)
+
+
+def is_bot(request) -> bool:
+    ua = getattr(request, "user_agent", None)
+    return bool(ua and ua.is_bot)
+
+
+# ── device + cookies ─────────────────────────────────────────────────────────
+def device_from_request(request) -> tuple:
+    """(device id, is_new). The id lives in an HttpOnly cookie; a malformed value is replaced."""
+    raw = (request.COOKIES.get(DEVICE_COOKIE) or "").strip().lower()
+    if _DEVICE_RE.match(raw):
+        return raw, False
+    return uuid.uuid4().hex, True
+
+
+def set_device_cookie(response, device: str) -> None:
+    response.set_cookie(DEVICE_COOKIE, device, max_age=DEVICE_COOKIE_MAX_AGE, httponly=True,
+                        samesite="Lax", secure=not settings.DEBUG)
+
+
+def done_ids(request) -> set:
+    out = set()
+    for part in (request.COOKIES.get(DONE_COOKIE) or "").split(",")[:50]:
+        part = part.strip()
+        if part.isdigit() and len(part) <= 9:
+            out.add(int(part))
+    return out
+
+
+def add_done_cookie(request, response, campaign_id: int) -> None:
+    ids = done_ids(request)
+    ids.add(int(campaign_id))
+    response.set_cookie(DONE_COOKIE, ",".join(str(i) for i in sorted(ids)[-50:]), max_age=DONE_COOKIE_MAX_AGE,
+                        httponly=True, samesite="Lax", secure=not settings.DEBUG)
+
+
+# ── geo ──────────────────────────────────────────────────────────────────────
+def visitor_geo(request) -> dict:
+    """{'country', 'ip', 'is_proxy', 'is_vpn', 'is_hosting'} — never raises."""
+    ip = getattr(request, "client_ip", None) or ""
+    try:
+        from apps.core.services.geoip import classify, lookup
+        geo = getattr(request, "geo", None) or lookup(ip)
+        cls = classify(geo)
+        return {"country": (geo.get("country_code") or "")[:2].upper(), "ip": ip or None,
+                "is_proxy": bool(geo.get("proxy")), "is_vpn": bool(cls.get("is_vpn")),
+                "is_hosting": bool(geo.get("hosting"))}
+    except Exception as e:  # noqa: BLE001 — geo is best-effort
+        logger.warning("promoted geo lookup failed: %s", e)
+        return {"country": "", "ip": ip or None, "is_proxy": False, "is_vpn": False, "is_hosting": False}
+
+
+def is_clean(geo: dict) -> bool:
+    return not (geo["is_proxy"] or geo["is_vpn"] or geo["is_hosting"])
+
+
+# ── selection (Linksterr gateway/promoted.py) ────────────────────────────────
+def live_campaigns(placement: str) -> list:
+    return [c for c in PromotedCampaign.objects.filter(status="active", enabled_here=True)
+            if c.serves(placement) and c.is_live()]
+
+
+def tier_first(pool: list, country: str) -> list:
+    """Campaigns that want this visitor's country always stay; of the rest only the top
+    `priority` tier competes (lower tiers come once the device has seen the top ones)."""
+    if not pool:
+        return pool
+    cc = (country or "").upper()
+    mine = [c for c in pool if c.is_priority_for(cc) or (c.has_country_targeting and c.matches_country(cc))]
+    rest = [c for c in pool if c not in mine]
+    if not rest:
+        return mine
+    top = max(int(c.priority or 1) for c in rest)
+    return mine + [c for c in rest if int(c.priority or 1) == top]
+
+
+def eligible(country: str, placement: str, exclude=frozenset(), live=None) -> list:
+    cc = (country or "").upper()
+    live = [c for c in (live if live is not None else live_campaigns(placement)) if c.pk not in exclude]
+    specific = [c for c in live if c.has_country_targeting and c.matches_country(cc)]
+    global_pool = [c for c in live if not c.has_country_targeting]
+    first = [c for c in specific + global_pool if c.is_priority_for(cc)]
+    if first:
+        return first
+    return tier_first(specific or global_pool, cc)
+
+
+def pick(pool: list):
+    if not pool:
+        return None
+    return random.choices(pool, weights=[c.weight() for c in pool], k=1)[0]
+
+
+def _targets(campaign, country: str) -> bool:
+    return not campaign.has_country_targeting or campaign.matches_country(country)
+
+
+# ── counters ─────────────────────────────────────────────────────────────────
+def _bump(exposure, field: str, extra=None) -> None:
+    """Campaign total + (UTC day, country, placement) row, atomically."""
+    if field:
+        PromotedCampaign.objects.filter(pk=exposure.campaign_id).update(**{field: F(field) + 1})
+    day = timezone.now().date()
+    row, _ = PromotedDailyStat.objects.get_or_create(
+        campaign_id=exposure.campaign_id, date=day, country=exposure.country or "", placement=exposure.placement)
+    upd = dict(extra or {})
+    if field:
+        upd[field] = F(field) + 1
+    PromotedDailyStat.objects.filter(pk=row.pk).update(**upd)
+
+
+# ── the gate ─────────────────────────────────────────────────────────────────
+def gate_for(request, placement: str, device: str, file_obj=None) -> tuple:
+    """(PromotedExposure | None, reason). Creates/refreshes the device's exposure row."""
+    if not enabled():
+        return None, "disabled"
+    if placement not in PLACEMENTS:
+        return None, "bad_placement"
+    if is_bot(request):
+        return None, "bot"
+    if visitor_is_premium(request):
+        return None, "visitor_premium"
+    if placement == "download" and owner_is_premium(file_obj):
+        return None, "owner_premium"
+
+    live = {c.pk: c for c in live_campaigns(placement)}
+    if not live:
+        return None, "no_campaigns"
+    geo = visitor_geo(request)
+    cc = geo["country"]
+    now = timezone.now()
+    mine = PromotedExposure.objects.filter(device=device)
+    confirmed = set(mine.filter(confirmed_at__isnull=False).values_list("campaign_id", flat=True))
+    user = request.user if getattr(request, "user", None) and request.user.is_authenticated else None
+    if user is not None:   # followed on another device → never ask this account again
+        confirmed |= set(PromotedExposure.objects.filter(user=user, confirmed_at__isnull=False)
+                         .values_list("campaign_id", flat=True))
+    exclude = confirmed | done_ids(request)
+
+    # 1) shown before, not confirmed, still running for this visitor → show it again
+    for exp in mine.filter(confirmed_at__isnull=True, campaign_id__in=list(live)).order_by("-last_shown_at"):
+        if exp.campaign_id in exclude or not _targets(live[exp.campaign_id], cc):
+            continue
+        PromotedExposure.objects.filter(pk=exp.pk).update(shows=F("shows") + 1, last_shown_at=now, updated_at=now)
+        exp.campaign = live[exp.campaign_id]
+        return exp, "pending"
+
+    # 2) a campaign this device has never seen
+    seen = set(mine.values_list("campaign_id", flat=True))
+    pool = eligible(cc, placement, exclude=exclude | seen, live=list(live.values()))
+    while pool:
+        campaign = pick(pool)
+        try:
+            with transaction.atomic():
+                exp = PromotedExposure.objects.create(
+                    campaign=campaign, device=device, placement=placement, file=file_obj, user=user,
+                    country=cc, ip_address=geo["ip"], is_proxy=geo["is_proxy"], is_vpn=geo["is_vpn"],
+                    is_hosting=geo["is_hosting"], counted=is_clean(geo), first_shown_at=now, last_shown_at=now,
+                    updated_at=now)
+        except IntegrityError:                 # a parallel request reserved it — choose another
+            pool = [c for c in pool if c.pk != campaign.pk]
+            continue
+        if exp.counted:
+            _bump(exp, "impressions")
+        exp.campaign = campaign
+        return exp, "new"
+    # nothing left to ask: "all_done" when they already followed something, else nothing fits them
+    return None, ("all_done" if exclude else "none_left")
+
+
+# ── signed token tying click/confirm/back to one exposure on one device ─────
+def make_token(exposure) -> str:
+    return signing.dumps({"x": exposure.pk, "d": exposure.device}, salt=TOKEN_SALT, compress=True)
+
+
+def exposure_from_token(request, token: str):
+    """The exposure, or None if the token is bad/expired or belongs to another device."""
+    try:
+        data = signing.loads(token or "", salt=TOKEN_SALT, max_age=TOKEN_MAX_AGE)
+    except (signing.BadSignature, signing.SignatureExpired, TypeError, ValueError):
+        return None
+    cookie = (request.COOKIES.get(DEVICE_COOKIE) or "").strip().lower()
+    if cookie and cookie != data.get("d"):
+        return None
+    return PromotedExposure.objects.select_related("campaign").filter(pk=data.get("x"), device=data.get("d")).first()
+
+
+# ── visitor actions ──────────────────────────────────────────────────────────
+def record_click(exposure) -> None:
+    now = timezone.now()
+    first = PromotedExposure.objects.filter(pk=exposure.pk, clicked_at__isnull=True).update(
+        clicked_at=now, clicks=F("clicks") + 1, updated_at=now)
+    if not first:
+        PromotedExposure.objects.filter(pk=exposure.pk).update(clicks=F("clicks") + 1)
+    elif exposure.counted:
+        _bump(exposure, "clicks")
+
+
+def record_confirm(exposure, username: str = "", typing: str = "", turnstile: str = "") -> str:
+    """'ok' | 'already' | 'not_clicked'. Counted only for clean traffic whose Turnstile did not fail/skip."""
+    if exposure.clicked_at is None and not PromotedExposure.objects.filter(
+            pk=exposure.pk, clicked_at__isnull=False).exists():
+        return "not_clicked"
+    counted = exposure.counted and turnstile in ("ok", "")
+    now = timezone.now()
+    won = PromotedExposure.objects.filter(pk=exposure.pk, confirmed_at__isnull=True).update(
+        confirmed_at=now, updated_at=now, username=(username or "")[:40], typing=(typing or "")[:40],
+        turnstile=(turnstile or "")[:8], confirm_counted=counted)
+    if not won:
+        return "already"
+    if counted:
+        _bump(exposure, "confirms")
+    return "ok"
+
+
+def record_back(exposure, seconds) -> None:
+    try:
+        sec = max(0, min(BACK_CAP_SEC, int(float(seconds))))
+    except (TypeError, ValueError):
+        return
+    if not PromotedExposure.objects.filter(pk=exposure.pk, back_sec__isnull=True).update(
+            back_sec=sec, updated_at=timezone.now()):
+        return                                     # only the first return counts
+    if not exposure.counted:
+        return
+    extra = {"returns": F("returns") + 1, "away_sec_sum": F("away_sec_sum") + sec}
+    if sec < BACK_BOUNCE_SEC:
+        extra["back_bounce"] = F("back_bounce") + 1
+    elif sec >= BACK_LIKELY_SEC:
+        extra["back_likely"] = F("back_likely") + 1
+    _bump(exposure, "", extra)
+
+
+def record_premium_click(exposure) -> None:
+    now = timezone.now()
+    won = PromotedExposure.objects.filter(pk=exposure.pk, premium_clicked_at__isnull=True).update(
+        premium_clicked_at=now, updated_at=now)
+    if won and exposure.counted:
+        _bump(exposure, "premium_clicks")
+
+
+# ── texts in the visitor's language ─────────────────────────────────────────
+_FALLBACK = {
+    "instagram": {"done": "Done — Continue →", "wait": "Tap the button above first to continue.",
+                  "ok": "Done? Tap Continue below ↓"},
+    "youtube": {"done": "I subscribed — Continue →", "wait": "Tap Subscribe above first to continue.",
+                "ok": "Subscribed? Tap Continue below ↓"},
+}
+
+
+def _pick_lang(table: dict, langs) -> str:
+    from .i18n import ALIASES
+    for raw in langs or []:
+        lang = str(raw or "").strip().lower().replace("_", "-")
+        if not lang:
+            continue
+        parts = lang.split("-")
+        for cand in (lang, ALIASES.get(lang), "-".join(parts[:2]), ALIASES.get("-".join(parts[:2])),
+                     parts[0], ALIASES.get(parts[0])):
+            if cand and cand in table:
+                return cand
+    return "en"
+
+
+def gate_texts(campaign, langs) -> tuple:
+    """(lang, texts) — translated follow instructions; admin creative when the link has no handle."""
+    from .i18n import STRINGS_BY_PLATFORM, youtube_video_url
+    platform, handle = campaign.platform, campaign.handle
+    if handle:
+        key = "youtube_video" if platform == "youtube" and youtube_video_url(campaign.video_url) else platform
+        table = STRINGS_BY_PLATFORM.get(key) or STRINGS_BY_PLATFORM["instagram"]
+        lang = _pick_lang(table, langs)
+        return lang, {k: v.replace("{h}", handle) for k, v in table[lang].items() if k != "step"}
+    base = _FALLBACK["youtube" if platform == "youtube" else "instagram"]
+    return "en", {"title": campaign.headline or campaign.name, "body": campaign.body,
+                  "cta": campaign.cta_text or "Follow", **base}
+
+
+def gate_payload(exposure, langs) -> dict:
+    from .i18n import RTL
+    campaign = exposure.campaign
+    lang, texts = gate_texts(campaign, langs)
+    token = make_token(exposure)
+    ts_key = ""
+    if getattr(settings, "PROMOTED_TURNSTILE", True):
+        ts_key = getattr(settings, "TURNSTILE_SITE_KEY", "") or ""
+    return {
+        "token": token,
+        "campaign": campaign.pk,
+        "platform": campaign.platform,
+        "handle": campaign.handle,
+        "image_url": campaign.image_url,
+        "click_url": "/api/v1/gate/click/?" + _urlencode({"t": token}),
+        "needs_username": campaign.platform in ("instagram", "tiktok") and bool(campaign.handle),
+        "turnstile_site_key": ts_key,
+        "clicked": exposure.clicked_at is not None,
+        "lang": lang,
+        "rtl": lang.split("-")[0] in RTL,
+        "texts": texts,
+    }
+
+
+def _urlencode(d: dict) -> str:
+    from urllib.parse import urlencode
+    return urlencode(d)
