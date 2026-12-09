@@ -496,3 +496,62 @@ class UploaderEarningsTests(TestCase):
             linksterr._unlock("push")
         self.assertFalse(PromotedSyncState.get(linksterr.REPUSH_DONE_KEY))            # retried next hour
 
+
+
+@override_settings(LINKSTERR_PARTNER_URL="https://linksterr.example", LINKSTERR_PARTNER_SECRET="k" * 40,
+                   FILESTERR_ID_SALT=SALT)
+class EarningsApiTests(TestCase):
+    RATES = {"model": "unified", "creator_share": "0.25", "premium_multiplier": "1.8", "min_dwell_sec": 5,
+             "max_devices_per_ip": 3, "pay_since": None, "live": False, "final_after_days": 2}
+
+    def setUp(self):
+        self.user = User.objects.create_user(email="earn@example.com", password="x" * 12)
+        self.file = File.objects.create(original_name="pack.zip", size=1, status=File.Status.READY, owner=self.user)
+        self.client = APIClient()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {TokenService.make_pair(self.user)['access']}")
+
+    def _row(self, days_ago, live, final, amount, visitors, **kw):
+        d = timezone.now().date() - timedelta(days=days_ago)
+        return UploaderEarning.objects.create(date=d, owner_hash="a" * 32, file_hash="b" * 32, campaign=1 + days_ago,
+                                              owner=self.user, file=self.file, visitors=visitors,
+                                              amount_usd=amount, live=live, final=final, **kw)
+
+    def test_rates_empty_until_fetched_then_validated(self):
+        self.assertEqual(self.client.get("/api/v1/earnings/rates/").json()["available"], False)
+        bad = {**self.RATES, "premium_multiplier": "99", "min_dwell_sec": True, "pay_since": "nope"}
+        with mock.patch.object(linksterr, "_request", return_value=bad):
+            linksterr.refresh_rates()
+        r = APIClient().get("/api/v1/earnings/rates/").json()
+        self.assertEqual((r["available"], r["premium_multiplier"], r["min_dwell_sec"]), (True, None, None))
+        with mock.patch.object(linksterr, "_request", return_value=self.RATES):
+            linksterr.refresh_rates()
+        r = APIClient().get("/api/v1/earnings/rates/").json()
+        self.assertEqual((r["premium_multiplier"], r["min_dwell_sec"], r["live"]), ("1.8", 5, False))
+        self.assertEqual(r["payout_min_usd"], {"free": "5.00", "premium": "2.00"})
+
+    def test_shadow_mode_shows_visitors_but_no_money(self):
+        self._row(5, live=False, final=True, amount="1.25", visitors=40)
+        r = self.client.get("/api/v1/earnings/me/").json()
+        self.assertEqual((r["live"], r["visitors_30d"], r["confirmed_usd"], r["pending_usd"]), (False, 40, None, None))
+        self.assertNotIn("amount_usd", r["days"][0])
+        self.assertEqual(r["files"][0]["visitors_30d"], 40)
+        self.assertNotIn("amount_usd_30d", r["files"][0])
+        self.assertEqual(r["payout_min_usd"], "5.00")
+
+    def test_live_rows_split_confirmed_and_pending(self):
+        self._row(5, live=True, final=True, amount="1.25", visitors=40)
+        self._row(0, live=True, final=False, amount="0.30", visitors=9)
+        self._row(40, live=True, final=True, amount="2.00", visitors=70)        # outside the 30-day charts
+        r = self.client.get("/api/v1/earnings/me/").json()
+        self.assertEqual((r["live"], r["confirmed_usd"], r["pending_usd"], r["visitors_30d"]),
+                         (True, "3.25", "0.30", 49))
+        self.assertEqual(r["files"][0]["amount_usd_30d"], "1.55")
+        self.assertEqual(r["days"][-1], {"date": timezone.now().date().isoformat(), "visitors": 9, "amount_usd": "0.30"})
+
+    def test_only_own_rows_and_login_required(self):
+        other = User.objects.create_user(email="other@example.com", password="x" * 12)
+        UploaderEarning.objects.create(date=timezone.now().date(), owner_hash="c" * 32, campaign=9, owner=other,
+                                       visitors=500, amount_usd="9", live=True, final=True)
+        r = self.client.get("/api/v1/earnings/me/").json()
+        self.assertEqual((r["visitors_30d"], r["confirmed_usd"]), (0, None))
+        self.assertEqual(APIClient().get("/api/v1/earnings/me/").status_code, 401)

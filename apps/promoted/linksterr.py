@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 PARTNER = "filesterr"
 CAMPAIGNS_PATH = "/user-api/v1/partner/campaigns/"
 EVENTS_PATH = "/user-api/v1/partner/events/"
+RATES_PATH = "/user-api/v1/partner/rates/"
 EARNINGS_PATH = "/user-api/v1/partner/earnings/"   # ?date= is part of the signed path (Linksterr signs path+query)
 MIN_DWELL_SEC = 5          # Linksterr rates.min_dwell_sec — a shorter dwell is not sent (it would count as none anyway)
 EARNING_PLANS = {"free", "premium", "pro", "promax"}
@@ -461,6 +462,47 @@ def _repush_once_after_linksterr_upgrade() -> None:
         _unlock("push")
 
 
+# ── rates: the only source for earnings numbers shown on the site ────────────
+RATES_PREFIX = "rates:"
+
+
+def refresh_rates() -> dict:
+    """GET partner/rates/ → validated copies in PromotedSyncState (survives restarts; read by the public rates API).
+    Marketing copy ("Premium earns 1.8×") is computed from these, never hard-coded."""
+    res = _request("GET", RATES_PATH)
+    out = {}
+    pm = _dec(res.get("premium_multiplier"))
+    if Decimal("1") <= pm <= Decimal("10"):
+        out["premium_multiplier"] = format(pm.normalize(), "f")
+    for key, lo, hi in (("min_dwell_sec", 0, 600), ("max_devices_per_ip", 1, 1000), ("final_after_days", 0, 30)):
+        v = res.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi:
+            out[key] = str(v)
+    since = res.get("pay_since")
+    out["pay_since"] = since if isinstance(since, str) and parse_date(since) else ""
+    out["live"] = "1" if res.get("live") is True else "0"
+    out["fetched_at"] = timezone.now().isoformat()
+    for k, v in out.items():
+        PromotedSyncState.put(RATES_PREFIX + k, v)
+    return out
+
+
+def stored_rates() -> dict:
+    """Last rates Linksterr sent, typed; {} if never fetched (the site then shows no numbers)."""
+    rows = dict(PromotedSyncState.objects.filter(key__startswith=RATES_PREFIX).values_list("key", "value"))
+    raw = {k[len(RATES_PREFIX):]: v for k, v in rows.items()}
+    if not raw.get("fetched_at"):
+        return {}
+    out = {"live": raw.get("live") == "1", "pay_since": raw.get("pay_since") or None,
+           "fetched_at": raw["fetched_at"]}
+    if raw.get("premium_multiplier"):
+        out["premium_multiplier"] = raw["premium_multiplier"]
+    for key in ("min_dwell_sec", "max_devices_per_ip", "final_after_days"):
+        if raw.get(key, "").isdigit():
+            out[key] = int(raw[key])
+    return out
+
+
 def run_earnings() -> dict | None:
     """Scheduled pull. A 404 means Linksterr has not deployed the earnings endpoint yet: nothing to do."""
     if not enabled() or not _salt() or not _locked("earnings"):
@@ -468,6 +510,10 @@ def run_earnings() -> dict | None:
     try:
         out = pull_earnings()
         _repush_once_after_linksterr_upgrade()
+        try:
+            refresh_rates()
+        except (PartnerError, requests.RequestException, ValueError) as exc:
+            logger.warning("[LINKSTERR] rates refresh failed: %s", exc)
         return out
     except PartnerError as exc:
         if exc.status == 404:
