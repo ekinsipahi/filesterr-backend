@@ -141,6 +141,42 @@ class GateTests(TestCase):
         self._follow(self.gate(client=phone)["gate"], client=phone)
         self.assertEqual(self.gate(client=laptop)["reason"], "all_done")
 
+    # ── Instagram or TikTok? (Linksterr /r/ platform choice) ─────────────────
+    def test_instagram_and_tiktok_available_asks_platform_first(self):
+        tt = campaign(name="@tt", platform="tiktok", cta_url="https://www.tiktok.com/@ttbrand")
+        body = self.gate()
+        self.assertEqual((body["gate"], body["reason"]), (None, "choice"))
+        self.assertEqual(body["choice"]["platforms"], ["instagram", "tiktok"])
+        self.assertFalse(PromotedExposure.objects.exists())               # nothing counted before the pick
+        res = self.client.post("/api/v1/gate/choose/", {"t": body["choice"]["token"], "p": "tiktok"}, format="json")
+        g = res.json()["gate"]
+        self.assertEqual((g["platform"], g["handle"], res.json()["reason"]), ("tiktok", "ttbrand", "new"))
+        self.assertIn("Step 1 of 2", g["texts"]["step"])
+        again = self.client.post("/api/v1/gate/choose/", {"t": body["choice"]["token"], "p": "tiktok"}, format="json")
+        self.assertEqual(again.json()["reason"], "pending")                # double tap: same row
+        tt.refresh_from_db()
+        self.c.refresh_from_db()
+        self.assertEqual((tt.impressions, self.c.impressions), (1, 0))   # only the picked one
+        self.assertEqual(self.gate()["gate"]["campaign"], tt.pk)          # reload: the picked one, no new choice
+        self._follow(self.gate()["gate"])
+        self.assertEqual(self.gate()["gate"]["campaign"], self.c.pk)      # one platform left → straight to it
+
+    def test_choice_token_is_bound_to_the_device(self):
+        campaign(name="@tt", platform="tiktok", cta_url="https://www.tiktok.com/@ttbrand")
+        token = self.gate()["choice"]["token"]
+        stranger = APIClient(HTTP_USER_AGENT=CHROME)
+        stranger.cookies[services.DEVICE_COOKIE] = "e" * 32
+        res = stranger.post("/api/v1/gate/choose/", {"t": token, "p": "tiktok"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        res = self.client.post("/api/v1/gate/choose/", {"t": token, "p": "youtube"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertFalse(PromotedExposure.objects.exists())
+
+    def test_choice_can_be_switched_off(self):
+        campaign(name="@tt", platform="tiktok", cta_url="https://www.tiktok.com/@ttbrand")
+        with override_settings(PROMOTED_PLATFORM_CHOICE=False):
+            self.assertIsNotNone(self.gate()["gate"])
+
     def test_vpn_traffic_is_logged_but_not_counted(self):
         self.geo.return_value = VPN_DE
         g = self.gate()["gate"]

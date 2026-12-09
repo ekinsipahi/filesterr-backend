@@ -7,6 +7,7 @@ apps/promoted/views.py — the gate API used by Download.vue and the upload widg
   POST /api/v1/gate/confirm/  {t, u, ti, ts}  → "I followed" (needs a click first)
   POST /api/v1/gate/back/     {t, s}          → seconds away on the profile (beacon)
   POST /api/v1/gate/premium/  {t}             → visitor chose "Get Premium" on the gate
+  POST /api/v1/gate/choose/   {t, p}          → Instagram/TikTok picked from {"choice": {...}}
 
 Beacon/confirm endpoints take no session auth (no CSRF dependency); the signed token
 binds them to one exposure on one device.
@@ -70,14 +71,40 @@ class GateView(APIView):
                 if not _can_manage_file(request, file_obj):
                     file_obj = None
             try:
-                exposure, reason = services.gate_for(request, placement, device, file_obj)
+                exposure, reason = services.gate_for(request, placement, device, file_obj, allow_choice=True)
             except Exception:  # noqa: BLE001 — a broken gate must never block a download
                 logger.exception("promoted gate failed")
                 exposure, reason = None, "error"
-            payload = services.gate_payload(exposure, _langs(request)) if exposure else None
-            response = Response({"gate": payload, "reason": reason})
+            if reason == "choice":
+                options = exposure["choices"]
+                response = Response({"gate": None, "reason": reason, "choice": {
+                    "token": services.make_choice_token(device, placement, file_obj, options),
+                    "platforms": list(options)}})
+            else:
+                payload = services.gate_payload(exposure, _langs(request)) if exposure else None
+                response = Response({"gate": payload, "reason": reason})
         if new_device:
             services.set_device_cookie(response, device)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class ChooseView(APIView):
+    """The visitor picked Instagram or TikTok → that campaign's gate (impression counted now)."""
+    authentication_classes = []
+    permission_classes     = [permissions.AllowAny]
+    throttle_classes       = [_BeaconThrottle]
+
+    def post(self, request):
+        try:
+            exposure, reason = services.choose(request, request.data.get("t", ""), request.data.get("p", ""))
+        except Exception:  # noqa: BLE001 — never trap the visitor
+            logger.exception("promoted choose failed")
+            exposure, reason = None, "error"
+        if reason in ("invalid_token", "bad_platform"):
+            return Response({"gate": None, "reason": reason}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.gate_payload(exposure, _langs(request)) if exposure else None
+        response = Response({"gate": payload, "reason": reason})
         response["Cache-Control"] = "no-store"
         return response
 

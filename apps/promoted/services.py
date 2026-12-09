@@ -10,6 +10,10 @@ Linksterr moves on to another campaign once a device has *seen* one. Here a camp
 that was shown but not confirmed comes back on reload, so reloading never skips the
 gate — but its impression is counted only once (the PromotedExposure row).
 A device that has confirmed every live campaign gets no gate.
+
+Platform choice (Linksterr promoted_platform_options / render_platform_choice): when both
+Instagram and TikTok have a campaign for this visitor, the visitor first picks a platform;
+only the picked campaign gets an exposure row and an impression.
 """
 import logging
 import random
@@ -37,6 +41,8 @@ _DEVICE_RE = re.compile(r"^[0-9a-f]{32}$")
 
 TOKEN_SALT = "filesterr.promoted.gate.v1"
 TOKEN_MAX_AGE = 12 * 3600
+CHOICE_SALT = "filesterr.promoted.choice.v1"
+CHOICE_PLATFORMS = ("instagram", "tiktok")
 
 BACK_BOUNCE_SEC = 3       # came back faster than this → did not follow
 BACK_LIKELY_SEC = 8       # stayed away at least this long → probably followed
@@ -169,8 +175,59 @@ def _bump(exposure, field: str, extra=None) -> None:
 
 
 # ── the gate ─────────────────────────────────────────────────────────────────
-def gate_for(request, placement: str, device: str, file_obj=None) -> tuple:
-    """(PromotedExposure | None, reason). Creates/refreshes the device's exposure row."""
+def _excluded(request, device: str) -> set:
+    """Campaigns this visitor already followed: this device, this account, this browser's cookie."""
+    confirmed = set(PromotedExposure.objects.filter(device=device, confirmed_at__isnull=False)
+                    .values_list("campaign_id", flat=True))
+    user = request.user if getattr(request, "user", None) and request.user.is_authenticated else None
+    if user is not None:   # followed on another device → never ask this account again
+        confirmed |= set(PromotedExposure.objects.filter(user=user, confirmed_at__isnull=False)
+                         .values_list("campaign_id", flat=True))
+    return confirmed | done_ids(request)
+
+
+def _reserve(request, campaign, device: str, placement: str, file_obj, geo: dict):
+    """Create the (campaign, device) exposure and count its impression; None if it already exists."""
+    now = timezone.now()
+    user = request.user if getattr(request, "user", None) and request.user.is_authenticated else None
+    try:
+        with transaction.atomic():
+            exp = PromotedExposure.objects.create(
+                campaign=campaign, device=device, placement=placement, file=file_obj, user=user,
+                country=geo["country"], ip_address=geo["ip"], is_proxy=geo["is_proxy"], is_vpn=geo["is_vpn"],
+                is_hosting=geo["is_hosting"], counted=is_clean(geo), first_shown_at=now, last_shown_at=now,
+                updated_at=now)
+    except IntegrityError:
+        return None
+    if exp.counted:
+        _bump(exp, "impressions")
+    exp.campaign = campaign
+    return exp
+
+
+def platform_options(candidates: list, country: str) -> dict:
+    """{"instagram": c, "tiktok": c} when both platforms have a campaign for this visitor, else {}.
+    Per platform: its priority-country campaigns first, then country-targeted ones, then the rest
+    (top tier), weighted — same order as Linksterr."""
+    if not getattr(settings, "PROMOTED_PLATFORM_CHOICE", True):
+        return {}
+    cc = (country or "").upper()
+    out = {}
+    for platform in CHOICE_PLATFORMS:
+        same = [c for c in candidates if c.platform == platform]
+        same = ([c for c in same if c.is_priority_for(cc)]
+                or [c for c in same if c.has_country_targeting and c.matches_country(cc)]
+                or tier_first(same, cc))
+        chosen = pick(same)
+        if chosen is not None:
+            out[platform] = chosen
+    return out if len(out) == len(CHOICE_PLATFORMS) else {}
+
+
+def gate_for(request, placement: str, device: str, file_obj=None, allow_choice: bool = False) -> tuple:
+    """(PromotedExposure | {"choices": {platform: campaign}} | None, reason).
+    Creates/refreshes the device's exposure row; with allow_choice and two platforms available
+    it returns the choice instead and creates nothing (reason "choice")."""
     if not enabled():
         return None, "disabled"
     if placement not in PLACEMENTS:
@@ -189,12 +246,7 @@ def gate_for(request, placement: str, device: str, file_obj=None) -> tuple:
     cc = geo["country"]
     now = timezone.now()
     mine = PromotedExposure.objects.filter(device=device)
-    confirmed = set(mine.filter(confirmed_at__isnull=False).values_list("campaign_id", flat=True))
-    user = request.user if getattr(request, "user", None) and request.user.is_authenticated else None
-    if user is not None:   # followed on another device → never ask this account again
-        confirmed |= set(PromotedExposure.objects.filter(user=user, confirmed_at__isnull=False)
-                         .values_list("campaign_id", flat=True))
-    exclude = confirmed | done_ids(request)
+    exclude = _excluded(request, device)
 
     # 1) shown before, not confirmed, still running for this visitor → show it again
     for exp in mine.filter(confirmed_at__isnull=True, campaign_id__in=list(live)).order_by("-last_shown_at"):
@@ -204,27 +256,63 @@ def gate_for(request, placement: str, device: str, file_obj=None) -> tuple:
         exp.campaign = live[exp.campaign_id]
         return exp, "pending"
 
-    # 2) a campaign this device has never seen
+    # 2) a campaign this device has never seen — Instagram or TikTok? lets the visitor pick
     seen = set(mine.values_list("campaign_id", flat=True))
+    if allow_choice:
+        candidates = [c for c in live.values() if c.pk not in exclude and c.pk not in seen and _targets(c, cc)]
+        options = platform_options(candidates, cc)
+        if options:
+            return {"choices": options}, "choice"
     pool = eligible(cc, placement, exclude=exclude | seen, live=list(live.values()))
     while pool:
         campaign = pick(pool)
-        try:
-            with transaction.atomic():
-                exp = PromotedExposure.objects.create(
-                    campaign=campaign, device=device, placement=placement, file=file_obj, user=user,
-                    country=cc, ip_address=geo["ip"], is_proxy=geo["is_proxy"], is_vpn=geo["is_vpn"],
-                    is_hosting=geo["is_hosting"], counted=is_clean(geo), first_shown_at=now, last_shown_at=now,
-                    updated_at=now)
-        except IntegrityError:                 # a parallel request reserved it — choose another
+        exp = _reserve(request, campaign, device, placement, file_obj, geo)
+        if exp is None:                        # a parallel request reserved it — choose another
             pool = [c for c in pool if c.pk != campaign.pk]
             continue
-        if exp.counted:
-            _bump(exp, "impressions")
-        exp.campaign = campaign
         return exp, "new"
     # nothing left to ask: "all_done" when they already followed something, else nothing fits them
     return None, ("all_done" if exclude else "none_left")
+
+
+# ── platform choice: signed offer → the visitor's pick becomes the exposure ──
+def make_choice_token(device: str, placement: str, file_obj, options: dict) -> str:
+    return signing.dumps({"d": device, "p": placement, "f": str(file_obj.pk) if file_obj is not None else None,
+                          "c": {platform: c.pk for platform, c in options.items()}},
+                         salt=CHOICE_SALT, compress=True)
+
+
+def choose(request, token: str, platform: str) -> tuple:
+    """(PromotedExposure | None, reason) for the platform picked from a choice offer.
+    reasons: invalid_token, bad_platform, gone (campaign ended/followed meanwhile), pending, new."""
+    try:
+        data = signing.loads(str(token or ""), salt=CHOICE_SALT, max_age=TOKEN_MAX_AGE)
+    except signing.BadSignature:
+        return None, "invalid_token"
+    device, _ = device_from_request(request)
+    if not isinstance(data, dict) or data.get("d") != device:
+        return None, "invalid_token"
+    pk = (data.get("c") or {}).get(str(platform or ""))
+    placement = data.get("p")
+    if not pk or placement not in PLACEMENTS:
+        return None, "bad_platform"
+    campaign = next((c for c in live_campaigns(placement) if c.pk == pk), None)
+    if campaign is None or campaign.pk in _excluded(request, device):
+        return None, "gone"
+    existing = PromotedExposure.objects.filter(campaign=campaign, device=device).first()
+    if existing is not None:                   # double tap / second tab: same row, no new impression
+        existing.campaign = campaign
+        return existing, "pending"
+    file_obj = None
+    if data.get("f"):
+        from apps.files.models import File
+        file_obj = File.objects.filter(pk=data["f"]).first()
+    exp = _reserve(request, campaign, device, placement, file_obj, visitor_geo(request))
+    if exp is None:
+        exp = PromotedExposure.objects.get(campaign=campaign, device=device)
+        exp.campaign = campaign
+        return exp, "pending"
+    return exp, "new"
 
 
 # ── signed token tying click/confirm/back to one exposure on one device ─────
@@ -300,11 +388,12 @@ def record_premium_click(exposure) -> None:
 
 # ── texts in the visitor's language ─────────────────────────────────────────
 _FALLBACK = {
-    "instagram": {"done": "Done — Continue →", "wait": "Tap the button above first to continue.",
-                  "ok": "Done? Tap Continue below ↓"},
+    "instagram": {"done": "I followed — Continue →", "wait": "Tap the button above first to continue.",
+                  "ok": "Followed? Tap I followed to continue ↓"},
     "youtube": {"done": "I subscribed — Continue →", "wait": "Tap Subscribe above first to continue.",
-                "ok": "Subscribed? Tap Continue below ↓"},
+                "ok": "Subscribed? Tap I subscribed to continue ↓"},
 }
+_PLATFORM_LABEL = {"instagram": "Instagram", "tiktok": "TikTok", "youtube": "YouTube"}
 
 
 def _pick_lang(table: dict, langs) -> str:
@@ -329,9 +418,10 @@ def gate_texts(campaign, langs) -> tuple:
         key = "youtube_video" if platform == "youtube" and youtube_video_url(campaign.video_url) else platform
         table = STRINGS_BY_PLATFORM.get(key) or STRINGS_BY_PLATFORM["instagram"]
         lang = _pick_lang(table, langs)
-        return lang, {k: v.replace("{h}", handle) for k, v in table[lang].items() if k != "step"}
+        return lang, {k: v.replace("{h}", handle) for k, v in table[lang].items()}
     base = _FALLBACK["youtube" if platform == "youtube" else "instagram"]
-    return "en", {"title": campaign.headline or campaign.name, "body": campaign.body,
+    return "en", {"step": f"Step 1 of 2 · {_PLATFORM_LABEL.get(platform, 'Instagram')}",
+                  "title": campaign.headline or campaign.name, "body": campaign.body,
                   "cta": campaign.cta_text or "Follow", **base}
 
 

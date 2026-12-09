@@ -306,6 +306,8 @@ SITE_URL               = config('SITE_URL', default='https://filesterr.com')
 # account or get Premium". No live campaign → nothing changes (the ad flow stays).
 PROMOTED_GATE_ENABLED = config('PROMOTED_GATE_ENABLED', default=True, cast=bool)
 PROMOTED_TURNSTILE    = config('PROMOTED_TURNSTILE',    default=True, cast=bool)
+# Both Instagram and TikTok available → the visitor picks the platform first (like Linksterr /r/).
+PROMOTED_PLATFORM_CHOICE = config('PROMOTED_PLATFORM_CHOICE', default=True, cast=bool)
 # Linksterr partner API (campaign hub + attribution). Empty secret → sync off.
 # Same value as PARTNER_SECRET_FILESTERR on Linksterr; backend-only, never in the frontend.
 LINKSTERR_PARTNER_URL    = config('LINKSTERR_PARTNER_URL',    default='https://linksterr.com')
