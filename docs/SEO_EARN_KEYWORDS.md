@@ -69,8 +69,10 @@ EG "الربح من الانترنت" 1,600; FR "gagner de l'argent sur internet
   "top 10 website rút gọn link kiếm tiền", "rút gọn link kiếm tiền", "best paying link shortener",
   "best link shortener to earn money", "shortlink penghasil uang", "link kısaltarak para kazanma",
   "melhor encurtador de link que paga", "geld verdienen mit links".
-  Angle: shorteners pay per click with interstitial ads; Filesterr pays for real visitors to
-  your files, no installers, no bundles.
+  Angle (owner, 2026-12-09): target these as **pay per download**. The link is a Linksterr
+  link pointing to a Filesterr file: share one link, earn for every real visitor to the file.
+  Shorteners pay per click behind interstitial ads; we pay for real, verified visitors, with
+  no installers and no bundles.
 - B. Sites that pay / earn-money sites (honest guide with Filesterr as one entry):
   "site para ganhar dinheiro", "situs penghasil uang", "para kazandıran siteler",
   "مواقع الربح من الانترنت باللغة العربية", "paginas para ganar dinero",
