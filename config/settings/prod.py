@@ -32,16 +32,25 @@ if _RENDER_HOST:
 # Supabase → Project Settings → Database → Connection string (URI)
 # Transaction Mode pooler kullan (port 6543) — Render ephemeral connections için
 # DB_URL=postgresql://postgres.[PROJECT]:[PASS]@aws-0-[REGION].pooler.supabase.com:6543/postgres
+#
+# Bağlantılar istekler arasında yeniden kullanılır (DB_CONN_MAX_AGE, varsayılan 300 sn).
+# Her istekte sıfırdan TLS + auth el sıkışması uzak bölgedeki Supabase'e ~4-5 gidiş-dönüş
+# demekti (istek başına ~1 sn). Transaction pooler (6543) ile de güvenli: psycopg2 prepared
+# statement kullanmaz, server-side cursor'lar kapalı (DISABLE_SERVER_SIDE_CURSORS), ve
+# CONN_HEALTH_CHECKS kopmuş bağlantıyı istek başında yeniler. 0 = eski davranış.
+_DB_CONN_MAX_AGE = config('DB_CONN_MAX_AGE', default=300, cast=int)
 _DB_URL = config('DATABASE_URL', default='')
 if _DB_URL:
     import dj_database_url
     DATABASES = {
         'default': dj_database_url.parse(
             _DB_URL,
-            conn_max_age=0,   # Transaction pooler gerektirir — persistent conn yok
+            conn_max_age=_DB_CONN_MAX_AGE,
+            conn_health_checks=True,
             ssl_require=True,
         )
     }
+    DATABASES['default']['DISABLE_SERVER_SIDE_CURSORS'] = True
 else:
     # Ayrı env var'larla da ayarlanabilir
     DATABASES = {
@@ -53,7 +62,9 @@ else:
             'HOST':     config('DB_HOST'),
             'PORT':     config('DB_PORT', default='5432'),
             'OPTIONS':  {'connect_timeout': 10, 'sslmode': 'require'},
-            'CONN_MAX_AGE': 0,
+            'CONN_MAX_AGE': _DB_CONN_MAX_AGE,
+            'CONN_HEALTH_CHECKS': True,
+            'DISABLE_SERVER_SIDE_CURSORS': True,
         }
     }
 
