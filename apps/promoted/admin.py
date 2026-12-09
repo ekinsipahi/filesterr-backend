@@ -33,8 +33,11 @@ class PromotedCampaignAdmin(admin.ModelAdmin):
         ("Account", {"fields": ("platform", "cta_url", "video_url")}),
         ("Creative (only used when the link has no @handle)",
          {"fields": ("headline", "body", "cta_text", "image_url"), "classes": ("collapse",)}),
-        ("Targeting", {"fields": ("placements", "countries", "priority_countries", "priority", "heat",
-                                  "heat_until")}),
+        ("Targeting", {"fields": ("placements", "countries", "priority_countries", "priority_languages", "priority",
+                                  "heat", "heat_until"),
+                       "description": "Order of the offer (same as Linksterr): keyboard in priority_languages > "
+                                      "preferred language > English (if listed) or a priority country. No language "
+                                      "match → the country decides."}),
         ("Period", {"fields": ("period_start", "period_end", "paid_until", "monthly_price_usd")}),
         ("Counters (clean traffic)", {"fields": ("impressions", "clicks", "confirms", "premium_clicks")}),
         ("Notes", {"fields": ("notes", "created_at", "updated_at")}),

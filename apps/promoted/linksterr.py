@@ -39,6 +39,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
+from .audience import clean_languages, save_blocked
 from .models import PartnerIdMap, PromotedCampaign, PromotedExposure, PromotedSyncState, UploaderEarning
 
 logger = logging.getLogger(__name__)
@@ -139,6 +140,7 @@ def _fields(r: dict) -> dict:
         "image_url": str(r.get("image_url") or "")[:500],
         "countries": str(r.get("countries") or "")[:400],
         "priority_countries": str(r.get("priority_countries") or "")[:400],
+        "priority_languages": clean_languages(r.get("priority_languages")),
         "priority": max(1, min(100, int(r.get("priority") or 1))),
         "heat": r.get("heat") if r.get("heat") in PromotedCampaign.HEAT_WEIGHT else "normal",
         "heat_until": None,
@@ -149,8 +151,13 @@ def _fields(r: dict) -> dict:
 
 def mirror_campaigns(dry_run: bool = False) -> dict:
     """Create/update/close local copies so they match Linksterr. Idempotent."""
-    remote = _request("GET", CAMPAIGNS_PATH).get("campaigns") or []
-    out = {"created": [], "updated": [], "status": [], "ended": [], "skipped": []}
+    answer = _request("GET", CAMPAIGNS_PATH)
+    if not isinstance(answer, dict):
+        raise PartnerError("campaigns: the answer is not an object")
+    remote = answer.get("campaigns") or []
+    out = {"created": [], "updated": [], "status": [], "ended": [], "skipped": [], "blocked": {}}
+    if not dry_run and "blocked_platforms" in answer:   # where Instagram / TikTok don't open (audience.py)
+        out["blocked"] = save_blocked(answer["blocked_platforms"])
     listed = set()
     for r in remote:
         try:

@@ -1,8 +1,9 @@
 """
 apps/promoted/views.py — the gate API used by Download.vue and the upload widget.
 
-  GET  /api/v1/gate/?placement=download|upload&file=<share_token>&lang=de,en-US
+  GET  /api/v1/gate/?placement=download|upload&file=<share_token>&lang=de,en-US[&pl=ru-RU&kb=<8 chars>&tz=Europe/Moscow]
        → {"gate": {...} | null, "reason": "..."}; sets the fstr_did device cookie
+       pl/kb/tz = preferred language, keyboard layout, time zone: which campaign goes first (audience.py)
   GET  /api/v1/gate/click/?t=<token>          → 302 to the profile (click counted once)
   POST /api/v1/gate/confirm/  {t, u, ti, ts}  → "I followed" (needs a click first)
   POST /api/v1/gate/back/     {t, s}          → seconds away on the profile (beacon)
@@ -78,7 +79,8 @@ class GateView(APIView):
             if reason == "choice":
                 options = exposure["choices"]
                 response = Response({"gate": None, "reason": reason, "choice": {
-                    "token": services.make_choice_token(device, placement, file_obj, options),
+                    "token": services.make_choice_token(device, placement, file_obj, options,
+                                                        exposure.get("audience")),
                     "platforms": list(options)}})
             else:
                 payload = services.gate_payload(exposure, _langs(request)) if exposure else None

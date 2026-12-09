@@ -58,6 +58,11 @@ class PromotedCampaign(models.Model):
                                           help_text="e.g. EUROPE,-RU,US · ASIA · SPANISH — empty = everyone")
     priority_countries = models.CharField(max_length=400, blank=True, default="",
                                           help_text="Visitors from these go to this campaign first.")
+    # owner 2026-12-09: language before geo — "klavye rusça → yapıştır, yoksa geoya bakarız" (apps/promoted/audience.py)
+    priority_languages = models.CharField(max_length=120, blank=True, default="",
+                                          help_text="Visitors whose keyboard or preferred language is one of these go "
+                                                    "here first, wherever the IP is: ru,uk,be,kk · it · es · en. "
+                                                    "Empty = countries only (e.g. a shop that ships to the US).")
     placements = models.CharField(max_length=10, choices=PLACEMENTS, default="both")
     priority   = models.PositiveSmallIntegerField(default=1, help_text="Weight within the same pool (1-100)")
     heat       = models.CharField(max_length=8, choices=HEAT, default="normal")
@@ -94,9 +99,18 @@ class PromotedCampaign(models.Model):
         return f"{self.name} [{self.status}]"
 
     # ── targeting ────────────────────────────────────────────────────────────
-    def matches_country(self, cc: str) -> bool:
-        from .regions import matches_country
-        return matches_country(self.countries, cc)
+    def matches_country(self, cc) -> bool:
+        """cc = the IP country string, or an audience.Audience (IP + time zone country; a VPN IP is skipped when the
+        time zone tells where the visitor is). Excluded if any of its countries is excluded."""
+        from .audience import Audience
+        from .regions import country_filters, matches_country
+        if not isinstance(cc, Audience):
+            return matches_country(self.countries, cc)
+        places = cc.countries
+        if not places:
+            return matches_country(self.countries, "")
+        include, exclude = country_filters(self.countries)
+        return not (set(places) & exclude) and (not include or bool(set(places) & include))
 
     @property
     def has_country_targeting(self) -> bool:
@@ -104,11 +118,24 @@ class PromotedCampaign(models.Model):
         include, exclude = country_filters(self.countries)
         return bool(include or exclude)
 
-    def is_priority_for(self, cc: str) -> bool:
-        if not (self.priority_countries or "").strip() or not cc:
-            return False
-        from .regions import matches_country
-        return matches_country(self.priority_countries, cc)
+    def priority_rank(self, cc) -> int:
+        """How strongly this campaign wants the visitor (same as Linksterr): 3 = keyboard layout in
+        priority_languages · 2 = preferred language in it (not English) · 1 = English preferred language in it, or a
+        priority country (IP / time zone) · 0 = not a priority visitor. cc = country string or audience.Audience."""
+        from .audience import as_audience, parse_languages
+        aud = as_audience(cc)
+        langs = parse_languages(self.priority_languages)
+        if langs:
+            if aud.kb and aud.kb in langs:
+                return 3
+            if aud.lang and aud.lang in langs:
+                return 1 if aud.lang == "en" else 2
+        if (self.priority_countries or "").strip() and aud.in_geo(self.priority_countries):
+            return 1
+        return 0
+
+    def is_priority_for(self, cc) -> bool:
+        return self.priority_rank(cc) > 0
 
     def heat_now(self, today=None) -> str:
         if self.heat_until and (today or timezone.now().date()) > self.heat_until:
@@ -252,6 +279,8 @@ class PromotedExposure(models.Model):
     # uploader's visitor only with dwell >= 5 s or an early Follow tap. One value per UTC day (dwell_at's day).
     dwell_sec = models.PositiveSmallIntegerField(null=True, blank=True)
     dwell_at  = models.DateTimeField(null=True, blank=True)
+    # Browser signals the offer used (apps/promoted/audience.py): lang, kb, tz, tzc. Order only, never pay.
+    audience  = models.JSONField(null=True, blank=True)
     # Bumped on every change (services.py sets it explicitly — queryset.update() skips auto_now);
     # apps/promoted/linksterr.py pushes rows changed since its cursor to Linksterr.
     updated_at = models.DateTimeField(default=timezone.now, db_index=True)

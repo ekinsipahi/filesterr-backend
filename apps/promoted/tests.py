@@ -563,3 +563,108 @@ class EarningsApiTests(TestCase):
         r = self.client.get("/api/v1/earnings/me/").json()
         self.assertEqual((r["visitors_30d"], r["confirmed_usd"]), (0, None))
         self.assertEqual(APIClient().get("/api/v1/earnings/me/").status_code, 401)
+
+
+# ── language before geo (owner 2026-12-09, same rules as Linksterr gateway/audience.py) ──
+RU_KB = "йфыняжэх"            # KeyQ KeyA KeyS KeyY Semicolon Quote BracketLeft BracketRight
+IT_KB = "qasyòàè+"
+CLEAN_RU = {**CLEAN_DE, "country": "RU"}
+VPN_NL = {**CLEAN_DE, "country": "NL", "is_vpn": True}
+
+
+@override_settings(PROMOTED_GATE_ENABLED=True, PROMOTED_TURNSTILE=False)
+class AudienceTests(TestCase):
+    def setUp(self):
+        from . import audience
+        audience._blocked_cache.update(at=0.0, lists=None)
+        self.A = audience
+        self.owner = User.objects.create_user(email="up2@example.com", password="Sup3r-secret-pw!")
+        self.file = File.objects.create(original_name="b.zip", size=5, status=File.Status.READY,
+                                        owner=self.owner, storage_key="t/b")
+        self.perfume = campaign(name="@perfume", cta_url="https://instagram.com/perfume", priority=24,
+                                priority_countries="US,AU")
+        self.its = campaign(name="@its", cta_url="https://instagram.com/its", priority=24,
+                            priority_countries="US,AU", priority_languages="en")
+        self.iaia = campaign(name="@iaia", cta_url="https://instagram.com/iaia", priority=24,
+                             priority_countries="IT", priority_languages="it")
+        self.feja = campaign(name="@feja", platform="tiktok", cta_url="https://www.tiktok.com/@feja",
+                             priority_countries="RUSSIAN", priority_languages="ru,uk,be,kk")
+        self.plot = campaign(name="@plot", platform="tiktok", cta_url="https://www.tiktok.com/@plot")
+
+    def options(self, aud):
+        live = services.live_campaigns("download")
+        return services.platform_options([c for c in live if services._targets(c, aud)], aud)
+
+    def test_keyboard_beats_language_beats_english_and_geo(self):
+        b = self.A.build
+        ru_kb = b(cc="NL", tunnel=True, header="en-US", client={"k": RU_KB})
+        self.assertEqual((self.feja.priority_rank(ru_kb), self.its.priority_rank(ru_kb)), (3, 1))
+        for _ in range(10):
+            self.assertEqual(services.pick(services.eligible(ru_kb, "download")).pk, self.feja.pk)
+            self.assertEqual(self.options(ru_kb)["tiktok"].pk, self.feja.pk)      # outside its RUSSIAN countries too
+        italian_in_us = b(cc="US", header="it-IT")
+        for _ in range(10):
+            self.assertEqual(services.pick(services.eligible(italian_in_us, "download")).pk, self.iaia.pk)
+        english = b(cc="NG", header="en-NG")
+        for _ in range(10):
+            self.assertEqual(self.options(english)["instagram"].pk, self.its.pk)
+        us = {services.pick(services.eligible(b(cc="US", header="en-US"), "download")).pk for _ in range(40)}
+        self.assertEqual(us, {self.perfume.pk, self.its.pk})                     # geo ties with English
+        self.assertEqual(self.feja.priority_rank(b(cc="KZ", header="en-US")), 1)  # no language match → the region
+        self.assertEqual(self.iaia.priority_rank(b(cc="CH", header="de-CH", client={"k": IT_KB})), 3)
+        self.assertEqual(self.its.priority_rank(b(cc="BR", header="pt-BR")), 0)
+        vpn_us = b(cc="NL", tunnel=True, header="es-ES", client={"z": "America/New_York"})
+        self.assertEqual(self.perfume.priority_rank(vpn_us), 1)                  # time zone, not the VPN IP
+
+    def test_clean_russian_ip_gets_no_instagram_a_vpn_gets_both(self):
+        clean = self.A.build(cc="RU", header="ru-RU")
+        self.assertEqual(clean.blocked, {"instagram"})
+        self.assertEqual(self.options(clean), {})                                # no choice: Instagram does not open
+        self.assertEqual({services.pick(services.eligible(clean, "download")).platform for _ in range(20)},
+                         {"tiktok"})
+        vpn = self.A.build(cc="NL", tunnel=True, header="ru-RU")
+        self.assertEqual(set(self.options(vpn)), {"instagram", "tiktok"})
+        with mock.patch("apps.promoted.services.visitor_geo", return_value=CLEAN_RU):
+            body = APIClient(HTTP_USER_AGENT=CHROME).get(
+                f"/api/v1/gate/?placement=download&file={self.file.share_token}&lang=ru&pl=ru-RU").json()
+        self.assertEqual((body["reason"], body["gate"]["platform"], body["gate"]["campaign"]),
+                         ("new", "tiktok", self.feja.pk))
+
+    def test_gate_reads_keyboard_and_time_zone_and_records_them(self):
+        client = APIClient(HTTP_USER_AGENT=CHROME, HTTP_ACCEPT_LANGUAGE="en-US,en;q=0.9")
+        q = f"/api/v1/gate/?placement=download&file={self.file.share_token}&lang=en&kb={RU_KB}&tz=Europe/Moscow"
+        with mock.patch("apps.promoted.services.visitor_geo", return_value=VPN_NL):
+            body = client.get(q).json()
+            self.assertEqual(body["reason"], "choice")
+            res = client.post("/api/v1/gate/choose/", {"t": body["choice"]["token"], "p": "tiktok"}, format="json")
+        self.assertEqual(res.json()["gate"]["campaign"], self.feja.pk)
+        exp = PromotedExposure.objects.get(campaign=self.feja)
+        self.assertEqual(exp.audience, {"lang": "en", "kb": "ru", "tz": "Europe/Moscow", "tzc": "RU"})
+        self.assertFalse(exp.counted)                                             # a VPN still never counts
+
+    def test_malformed_signals_are_dropped(self):
+        c = self.A.clean_client
+        self.assertEqual(c({"pl": "ru-RU", "kb": RU_KB, "tz": "Europe/Rome"}),
+                         {"l": "ru-RU", "k": RU_KB, "z": "Europe/Rome"})
+        self.assertEqual(c({"pl": "<script>", "kb": "short", "tz": "Mars/Base"}), {})
+        self.assertEqual(c({"pl": "x" * 500, "kb": RU_KB * 3, "tz": "Europe/" + "a" * 60}), {})
+        self.assertEqual(self.A.clean_languages("RU, uk;it,<b>,english,en"), "en,it,ru,uk")
+
+    def test_mirror_pulls_languages_and_blocked_platforms(self):
+        remote = {"campaigns": [{"id": 8, "name": "@its_sswss", "status": "active", "platform": "instagram",
+                                 "cta_url": "https://instagram.com/its_sswss", "priority_countries": "US,AU",
+                                 "priority_languages": "en, <x>"}],
+                  "blocked_platforms": {"instagram": ["RU", "IR", "zz", "R1"], "tiktok": ["IN"], "x": ["US"]}}
+        with override_settings(LINKSTERR_PARTNER_SECRET="k" * 40, LINKSTERR_PARTNER_URL="https://linksterr.example"):
+            with mock.patch.object(linksterr, "_request", return_value=remote):
+                out = linksterr.mirror_campaigns()
+        self.assertEqual(PromotedCampaign.objects.get(linksterr_id=8).priority_languages, "en")
+        self.assertEqual(out["blocked"], {"instagram": "IR,RU,ZZ", "tiktok": "IN"})
+        self.assertEqual(self.A.blocked_lists()["tiktok"], {"IN"})
+        self.assertEqual(self.A.build(cc="CN").blocked, set())                    # Linksterr's list replaced the default
+        too_long = {"campaigns": remote["campaigns"], "blocked_platforms": {"tiktok": [f"{a}{b}" for a in "ABCDEFGHIJK"
+                                                                                         for b in "XY"]}}
+        with override_settings(LINKSTERR_PARTNER_SECRET="k" * 40, LINKSTERR_PARTNER_URL="https://linksterr.example"):
+            with mock.patch.object(linksterr, "_request", return_value=too_long):
+                linksterr.mirror_campaigns()
+        self.assertEqual(self.A.blocked_lists()["tiktok"], {"IN"})                # does not fit → the previous list stays

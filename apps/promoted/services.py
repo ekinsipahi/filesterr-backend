@@ -14,6 +14,11 @@ A device that has confirmed every live campaign gets no gate.
 Platform choice (Linksterr promoted_platform_options / render_platform_choice): when both
 Instagram and TikTok have a campaign for this visitor, the visitor first picks a platform;
 only the picked campaign gets an exposure row and an impression.
+
+Language before geo (owner 2026-12-09, same as Linksterr): the gate request carries the browser's
+preferred language, keyboard layout and time zone (audience.py). Campaigns rank the visitor —
+keyboard 3 > preferred language 2 > English-if-listed or priority country 1 — and only the highest
+rank goes first. A clean IP never gets a platform its country blocks (Instagram in Russia …).
 """
 import logging
 import random
@@ -26,6 +31,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from .audience import as_audience, from_record, from_request
 from .models import PromotedCampaign, PromotedDailyStat, PromotedExposure
 
 logger = logging.getLogger(__name__)
@@ -126,12 +132,26 @@ def live_campaigns(placement: str) -> list:
             if c.serves(placement) and c.is_live()]
 
 
-def tier_first(pool: list, country: str) -> list:
-    """Campaigns that want this visitor's country always stay; of the rest only the top
-    `priority` tier competes (lower tiers come once the device has seen the top ones)."""
+def best_priority(campaigns: list, aud) -> list:
+    """The campaigns that want this visitor most (highest PromotedCampaign.priority_rank > 0), or []."""
+    ranked = [(c.priority_rank(aud), c) for c in campaigns]
+    top = max((r for r, _ in ranked), default=0)
+    return [c for r, c in ranked if r == top] if top > 0 else []
+
+
+def reachable(campaigns: list, aud) -> list:
+    """Campaigns of platforms the visitor can open (no Instagram for a clean Russian IP …)."""
+    blocked = as_audience(aud).blocked
+    return [c for c in campaigns if c.platform not in blocked] if blocked else list(campaigns)
+
+
+def tier_first(pool: list, country) -> list:
+    """Campaigns that want this visitor (language or country) always stay; of the rest only the top
+    `priority` tier competes (lower tiers come once the device has seen the top ones).
+    country = the IP country string or an audience.Audience."""
     if not pool:
         return pool
-    cc = (country or "").upper()
+    cc = as_audience(country)
     mine = [c for c in pool if c.is_priority_for(cc) or (c.has_country_targeting and c.matches_country(cc))]
     rest = [c for c in pool if c not in mine]
     if not rest:
@@ -140,12 +160,13 @@ def tier_first(pool: list, country: str) -> list:
     return mine + [c for c in rest if int(c.priority or 1) == top]
 
 
-def eligible(country: str, placement: str, exclude=frozenset(), live=None) -> list:
-    cc = (country or "").upper()
-    live = [c for c in (live if live is not None else live_campaigns(placement)) if c.pk not in exclude]
+def eligible(country, placement: str, exclude=frozenset(), live=None) -> list:
+    cc = as_audience(country)
+    live = reachable([c for c in (live if live is not None else live_campaigns(placement))
+                      if c.pk not in exclude], cc)
     specific = [c for c in live if c.has_country_targeting and c.matches_country(cc)]
     global_pool = [c for c in live if not c.has_country_targeting]
-    first = [c for c in specific + global_pool if c.is_priority_for(cc)]
+    first = best_priority(specific + global_pool, cc)
     if first:
         return first
     return tier_first(specific or global_pool, cc)
@@ -157,8 +178,11 @@ def pick(pool: list):
     return random.choices(pool, weights=[c.weight() for c in pool], k=1)[0]
 
 
-def _targets(campaign, country: str) -> bool:
-    return not campaign.has_country_targeting or campaign.matches_country(country)
+def _targets(campaign, country) -> bool:
+    """Runs for this visitor: its countries match and the visitor can open its platform."""
+    aud = as_audience(country)
+    return ((not campaign.has_country_targeting or campaign.matches_country(aud))
+            and campaign.platform not in aud.blocked)
 
 
 # ── counters ─────────────────────────────────────────────────────────────────
@@ -187,7 +211,7 @@ def _excluded(request, device: str) -> set:
     return confirmed | done_ids(request)
 
 
-def _reserve(request, campaign, device: str, placement: str, file_obj, geo: dict):
+def _reserve(request, campaign, device: str, placement: str, file_obj, geo: dict, audience=None):
     """Create the (campaign, device) exposure and count its impression; None if it already exists."""
     now = timezone.now()
     user = request.user if getattr(request, "user", None) and request.user.is_authenticated else None
@@ -197,7 +221,7 @@ def _reserve(request, campaign, device: str, placement: str, file_obj, geo: dict
                 campaign=campaign, device=device, placement=placement, file=file_obj, user=user,
                 country=geo["country"], ip_address=geo["ip"], is_proxy=geo["is_proxy"], is_vpn=geo["is_vpn"],
                 is_hosting=geo["is_hosting"], counted=is_clean(geo), first_shown_at=now, last_shown_at=now,
-                updated_at=now)
+                updated_at=now, audience=audience or None)
     except IntegrityError:
         return None
     if exp.counted:
@@ -206,21 +230,24 @@ def _reserve(request, campaign, device: str, placement: str, file_obj, geo: dict
     return exp
 
 
-def platform_options(candidates: list, country: str, preferred: dict = None) -> dict:
+def platform_options(candidates: list, country, preferred: dict = None) -> dict:
     """{"instagram": c, "tiktok": c} when both platforms have a campaign for this visitor, else {}.
     Per platform: the campaign this visitor already picked but hasn't followed yet (preferred), else
-    its priority-country campaigns first, then country-targeted ones, then the rest (top tier),
-    weighted — same order as Linksterr."""
+    the campaigns that rank the visitor highest (language, then country), then country-targeted ones,
+    then the rest (top tier), weighted — same order as Linksterr. A platform the visitor's clean IP
+    cannot open is never offered (so there is no choice)."""
     if not getattr(settings, "PROMOTED_PLATFORM_CHOICE", True):
         return {}
-    cc = (country or "").upper()
+    cc = as_audience(country)
     out = {}
     for platform in CHOICE_PLATFORMS:
+        if platform in cc.blocked:
+            continue
         if (preferred or {}).get(platform) is not None:
             out[platform] = preferred[platform]
             continue
         same = [c for c in candidates if c.platform == platform]
-        same = ([c for c in same if c.is_priority_for(cc)]
+        same = (best_priority(same, cc)
                 or [c for c in same if c.has_country_targeting and c.matches_country(cc)]
                 or tier_first(same, cc))
         chosen = pick(same)
@@ -248,7 +275,7 @@ def gate_for(request, placement: str, device: str, file_obj=None, allow_choice: 
     if not live:
         return None, "no_campaigns"
     geo = visitor_geo(request)
-    cc = geo["country"]
+    cc = from_request(request, geo)          # IP + preferred language + keyboard + time zone
     now = timezone.now()
     mine = PromotedExposure.objects.filter(device=device)
     exclude = _excluded(request, device)
@@ -266,7 +293,7 @@ def gate_for(request, placement: str, device: str, file_obj=None, allow_choice: 
         candidates = [c for c in live.values() if c.pk not in exclude and c.pk not in seen and _targets(c, cc)]
         options = platform_options(candidates, cc, preferred=preferred)
         if options:
-            return {"choices": options}, "choice"
+            return {"choices": options, "audience": cc.record()}, "choice"
 
     # 1) shown before, not confirmed, still running for this visitor → show it again
     for exp in pending:
@@ -278,7 +305,7 @@ def gate_for(request, placement: str, device: str, file_obj=None, allow_choice: 
     pool = eligible(cc, placement, exclude=exclude | seen, live=list(live.values()))
     while pool:
         campaign = pick(pool)
-        exp = _reserve(request, campaign, device, placement, file_obj, geo)
+        exp = _reserve(request, campaign, device, placement, file_obj, geo, cc.record())
         if exp is None:                        # a parallel request reserved it — choose another
             pool = [c for c in pool if c.pk != campaign.pk]
             continue
@@ -288,10 +315,12 @@ def gate_for(request, placement: str, device: str, file_obj=None, allow_choice: 
 
 
 # ── platform choice: signed offer → the visitor's pick becomes the exposure ──
-def make_choice_token(device: str, placement: str, file_obj, options: dict) -> str:
-    return signing.dumps({"d": device, "p": placement, "f": str(file_obj.pk) if file_obj is not None else None,
-                          "c": {platform: c.pk for platform, c in options.items()}},
-                         salt=CHOICE_SALT, compress=True)
+def make_choice_token(device: str, placement: str, file_obj, options: dict, audience=None) -> str:
+    data = {"d": device, "p": placement, "f": str(file_obj.pk) if file_obj is not None else None,
+            "c": {platform: c.pk for platform, c in options.items()}}
+    if audience:
+        data["a"] = audience                   # the signals the offer used, stored on the exposure
+    return signing.dumps(data, salt=CHOICE_SALT, compress=True)
 
 
 def choose(request, token: str, platform: str) -> tuple:
@@ -322,7 +351,9 @@ def choose(request, token: str, platform: str) -> tuple:
     if data.get("f"):
         from apps.files.models import File
         file_obj = File.objects.filter(pk=data["f"]).first()
-    exp = _reserve(request, campaign, device, placement, file_obj, visitor_geo(request))
+    geo = visitor_geo(request)
+    exp = _reserve(request, campaign, device, placement, file_obj, geo,
+                   from_record(data.get("a"), geo["country"]).record())
     if exp is None:
         exp = PromotedExposure.objects.get(campaign=campaign, device=device)
         exp.campaign = campaign
