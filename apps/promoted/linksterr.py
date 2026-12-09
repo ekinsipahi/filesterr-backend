@@ -27,7 +27,7 @@ import logging
 import re
 import secrets
 import time
-from datetime import timedelta, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
@@ -56,6 +56,9 @@ BATCH = 500
 TIMEOUT = (5, 20)
 CURSOR_KEY = "linksterr_events_cursor"
 CURSOR_OVERLAP = timedelta(minutes=5)      # re-send a little; Linksterr ignores known event ids
+# Uploader earnings went live here before Linksterr deployed its side: see _repush_once_after_linksterr_upgrade.
+REPUSH_FROM = datetime(2026, 12, 9, 16, 30, tzinfo=dt_timezone.utc)
+REPUSH_DONE_KEY = "linksterr_enrich_repush"
 LOCK_TTL = 10 * 60
 
 
@@ -440,12 +443,32 @@ def pull_earnings(dates=None, dry_run: bool = False) -> dict:
     return summary
 
 
+def _repush_once_after_linksterr_upgrade() -> None:
+    """Between Filesterr's earnings deploy and Linksterr's, Linksterr's old code stored events without the
+    pseudonymous ids and rejected "dwell". Its new code lets a resent event (same id) fill those empty fields and
+    never changes a stored value. A successful earnings pull proves the new code is live: rewind the push cursor
+    once, so the next scheduled push resends that window. Holds the push lock so a running push can't overwrite it."""
+    if PromotedSyncState.get(REPUSH_DONE_KEY) or not _locked("push"):
+        return                                   # done already, or a push is running: retried next hour
+    try:
+        raw = PromotedSyncState.get(CURSOR_KEY)
+        current = parse_datetime(raw) if raw else None
+        if current is not None and current > REPUSH_FROM:
+            PromotedSyncState.put(CURSOR_KEY, REPUSH_FROM.isoformat())
+        PromotedSyncState.put(REPUSH_DONE_KEY, timezone.now().isoformat())
+        logger.info("[LINKSTERR] earnings live on Linksterr: events since %s will be resent", REPUSH_FROM.isoformat())
+    finally:
+        _unlock("push")
+
+
 def run_earnings() -> dict | None:
     """Scheduled pull. A 404 means Linksterr has not deployed the earnings endpoint yet: nothing to do."""
     if not enabled() or not _salt() or not _locked("earnings"):
         return None
     try:
-        return pull_earnings()
+        out = pull_earnings()
+        _repush_once_after_linksterr_upgrade()
+        return out
     except PartnerError as exc:
         if exc.status == 404:
             logger.info("[LINKSTERR] earnings endpoint not available yet (404)")

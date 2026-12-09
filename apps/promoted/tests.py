@@ -452,6 +452,7 @@ class UploaderEarningsTests(TestCase):
             with self.assertRaises(linksterr.PartnerError):
                 linksterr.run_earnings()
         self.assertTrue(linksterr._locked("earnings"))                       # lock released both times
+        linksterr._unlock("earnings")
 
     def test_sync_command_survives_missing_earnings_endpoint(self):
         self._exposure()
@@ -467,3 +468,31 @@ class UploaderEarningsTests(TestCase):
             call_command("sync_linksterr", stdout=out)
         self.assertIn('"accepted": 1,', out.getvalue().split("push:")[1])
         self.assertIn('earnings: {"skipped"', out.getvalue())
+
+    def test_first_successful_earnings_pull_rewinds_push_cursor_once(self):
+        later = "2026-12-10T08:00:00+00:00"
+        PromotedSyncState.put(linksterr.CURSOR_KEY, later)
+        with mock.patch.object(linksterr, "_request",
+                               side_effect=linksterr.PartnerError("GET → HTTP 404", status=404)):
+            linksterr.run_earnings()
+        self.assertEqual(PromotedSyncState.get(linksterr.CURSOR_KEY), later)          # Linksterr not live yet
+        empty = {"date": "2026-12-10", "final": False, "live": False, "rows": []}
+        with mock.patch.object(linksterr, "_request", return_value=empty):
+            linksterr.run_earnings()
+        self.assertEqual(PromotedSyncState.get(linksterr.CURSOR_KEY), linksterr.REPUSH_FROM.isoformat())
+        PromotedSyncState.put(linksterr.CURSOR_KEY, later)                              # pushes move it on again
+        with mock.patch.object(linksterr, "_request", return_value=empty):
+            linksterr.run_earnings()
+        self.assertEqual(PromotedSyncState.get(linksterr.CURSOR_KEY), later)          # only once
+        self.assertTrue(linksterr._locked("push"))                                     # push lock released
+        linksterr._unlock("push")
+
+    def test_repush_waits_while_a_push_is_running(self):
+        PromotedSyncState.put(linksterr.CURSOR_KEY, "2026-12-10T08:00:00+00:00")
+        self.assertTrue(linksterr._locked("push"))
+        try:
+            linksterr._repush_once_after_linksterr_upgrade()
+        finally:
+            linksterr._unlock("push")
+        self.assertFalse(PromotedSyncState.get(linksterr.REPUSH_DONE_KEY))            # retried next hour
+
