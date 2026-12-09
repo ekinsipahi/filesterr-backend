@@ -59,6 +59,9 @@ class File(UUIDModel, TimeStampedModel):
     # Gate device cookie (fstr_did) of the browser that uploaded the file: its own views of the
     # download gate are reported to Linksterr without an owner, so an uploader never pays themself.
     uploader_device = models.CharField(max_length=32, blank=True, default='')
+    # Owner 2026-12-09: every download page shows the sponsor step (that is what pays the owner). A paid-plan
+    # owner may switch it off for one file; that file then earns nothing. Ignored while the owner is not paid.
+    gate_off = models.BooleanField(default=False)
 
     # Organisation (premium+ only)
     folder = models.ForeignKey(

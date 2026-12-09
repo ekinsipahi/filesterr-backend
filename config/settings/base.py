@@ -186,7 +186,7 @@ PLAN_CONFIG = {
         'storage_limit':   100 * GB,
         'file_size_limit': 5   * GB,
         'retention_days':  None,
-        'ads':             False,
+        'ads':             True,    # paid: switchable per file (File.gate_off)
         'direct_links':    True,
         'password_protect': True,
         'expiry_links':    True,
@@ -196,7 +196,7 @@ PLAN_CONFIG = {
         'storage_limit':   500 * GB,
         'file_size_limit': 20  * GB,
         'retention_days':  None,
-        'ads':             False,
+        'ads':             True,    # paid: switchable per file (File.gate_off)
         'direct_links':    True,
         'password_protect': True,
         'expiry_links':    True,
@@ -206,7 +206,7 @@ PLAN_CONFIG = {
         'storage_limit':   2 * TB,
         'file_size_limit': 50 * GB,
         'retention_days':  None,
-        'ads':             False,
+        'ads':             True,    # paid: switchable per file (File.gate_off)
         'direct_links':    True,
         'password_protect': True,
         'expiry_links':    True,

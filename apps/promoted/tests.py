@@ -59,10 +59,18 @@ class GateTests(TestCase):
         self.assertTrue(g["click_url"].startswith("/api/v1/gate/click/?t="))
         self.assertIn(services.DEVICE_COOKIE, self.client.cookies)
 
-    def test_premium_owner_file_has_no_gate(self):
+    def test_premium_owner_file_shows_gate_until_switched_off(self):
+        # Owner 2026-12-09: paid files carry the sponsor step by default (that is what earns); the owner may turn it
+        # off per file, and only while on a paid plan.
         self.owner.plan = "premium"
         self.owner.save(update_fields=["plan"])
-        self.assertEqual(self.gate(), {"gate": None, "reason": "owner_premium"})
+        self.assertIsNotNone(self.gate()["gate"])
+        self.file.gate_off = True
+        self.file.save(update_fields=["gate_off"])
+        self.assertEqual(self.gate(), {"gate": None, "reason": "owner_off"})
+        self.owner.plan = "free"   # downgraded: a switch left on no longer counts
+        self.owner.save(update_fields=["plan"])
+        self.assertIsNotNone(self.gate()["gate"])
 
     def test_premium_visitor_has_no_gate(self):
         visitor = User.objects.create_user(email="v@example.com", password="Sup3r-secret-pw!", plan="pro")

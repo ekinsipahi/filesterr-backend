@@ -57,7 +57,46 @@ class PublicInfoLeakTests(TestCase):
         self.assertTrue(body['ads'])                      # free owner → ads/gate on
         owner.plan = 'premium'
         owner.save(update_fields=['plan'])
+        # Owner 2026-12-09: paid files carry the sponsor step too (it is what earns) until switched off per file.
+        self.assertTrue(APIClient().get(f'/api/v1/files/public/{f.share_token}/').json()['ads'])
+        f.gate_off = True
+        f.save(update_fields=['gate_off'])
         self.assertFalse(APIClient().get(f'/api/v1/files/public/{f.share_token}/').json()['ads'])
+
+
+class PaidFileSettingsTests(TestCase):
+    """PATCH /files/<id>/settings/: password, one-time and the sponsor-step switch are Premium+ only."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(email='set@example.com', password='Sup3r-secret-pw!')
+        self.file = File.objects.create(original_name='s.txt', size=1, status=File.Status.READY,
+                                        owner=self.user, storage_key='t/set')
+        self.client = APIClient()
+        _auth(self.client, self.user)
+        self.url = f'/api/v1/files/{self.file.pk}/settings/'
+
+    def test_free_plan_cannot_use_paid_settings(self):
+        for body in ({'password': 'hunter22'}, {'is_one_time': True}, {'gate_off': True}):
+            self.assertEqual(self.client.patch(self.url, body, format='json').status_code, 403, body)
+        self.file.refresh_from_db()
+        self.assertFalse(self.file.is_password_protected or self.file.is_one_time or self.file.gate_off)
+
+    def test_premium_switches_sponsor_step_off_and_on(self):
+        self.user.plan = 'premium'
+        self.user.save(update_fields=['plan'])
+        res = self.client.patch(self.url, {'gate_off': True}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertTrue(res.json()['gate_off'])
+        self.assertEqual(self.client.patch(self.url, {'gate_off': 'yes'}, format='json').status_code, 400)
+        self.assertFalse(self.client.patch(self.url, {'gate_off': False}, format='json').json()['gate_off'])
+
+    def test_stranger_cannot_change_someone_elses_file(self):
+        other = User.objects.create_user(email='other@example.com', password='Sup3r-secret-pw!', plan='pro')
+        c = APIClient()
+        _auth(c, other)
+        self.assertEqual(c.patch(self.url, {'gate_off': True}, format='json').status_code, 404)
+        self.file.refresh_from_db()
+        self.assertFalse(self.file.gate_off)
 
 
 class InactivityRetentionTests(TestCase):

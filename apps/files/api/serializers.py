@@ -43,7 +43,7 @@ class FileDetailSerializer(serializers.ModelSerializer):
             'id', 'original_name', 'mime_type', 'size', 'size_display',
             'status', 'is_anonymous', 'share_token', 'share_url',
             'download_count', 'expires_at', 'is_expired',
-            'is_password_protected', 'is_one_time', 'owner_email',
+            'is_password_protected', 'is_one_time', 'gate_off', 'owner_email',
             'folder', 'claimed_at', 'created_at', 'updated_at',
         )
         read_only_fields = fields
@@ -93,10 +93,19 @@ class FilePublicSerializer(serializers.ModelSerializer):
         return file_has_ads(obj)
 
 
+PAID_PLANS = ('premium', 'pro', 'promax')
+
+
 def file_has_ads(file_obj) -> bool:
-    """Premium owners buy an ad-free, gate-free download page for their visitors."""
-    plan = getattr(file_obj.owner, 'plan', 'free') if file_obj.owner_id else 'anonymous'
-    return bool(settings.PLAN_CONFIG.get(plan, settings.PLAN_CONFIG['free']).get('ads', True))
+    """
+    Whether this file's download page carries the sponsor step and ads (owner 2026-12-09).
+    It does on every plan, because that is what earns the owner money. Only a paid-plan owner can switch it off,
+    per file (File.gate_off); the file then earns nothing. A switch left on by an owner who is no longer on a
+    paid plan does not count.
+    """
+    if not file_obj.owner_id or not getattr(file_obj, 'gate_off', False):
+        return True
+    return getattr(file_obj.owner, 'plan', 'free') not in PAID_PLANS
 
 
 class FileListSerializer(serializers.ModelSerializer):
@@ -110,7 +119,7 @@ class FileListSerializer(serializers.ModelSerializer):
             'id', 'original_name', 'mime_type', 'size', 'size_display',
             'status', 'share_token', 'share_url', 'download_count',
             'expires_at', 'delete_at', 'is_password_protected', 'is_one_time',
-            'folder', 'created_at',
+            'gate_off', 'folder', 'created_at',
         )
         read_only_fields = fields
 

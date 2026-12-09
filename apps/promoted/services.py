@@ -59,7 +59,8 @@ def visitor_is_premium(request) -> bool:
     return bool(user and user.is_authenticated and getattr(user, "plan", "") in PAID_PLANS)
 
 
-def owner_is_premium(file_obj) -> bool:
+def owner_switched_off(file_obj) -> bool:
+    """A paid-plan owner turned the sponsor step off for this file (File.gate_off); it then earns nothing."""
     from apps.files.api.serializers import file_has_ads
     return file_obj is not None and not file_has_ads(file_obj)
 
@@ -240,8 +241,8 @@ def gate_for(request, placement: str, device: str, file_obj=None, allow_choice: 
         return None, "bot"
     if visitor_is_premium(request):
         return None, "visitor_premium"
-    if placement == "download" and owner_is_premium(file_obj):
-        return None, "owner_premium"
+    if placement == "download" and owner_switched_off(file_obj):
+        return None, "owner_off"
 
     live = {c.pk: c for c in live_campaigns(placement)}
     if not live:

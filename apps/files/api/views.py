@@ -251,7 +251,9 @@ class FileUploadView(APIView):
 
         # ── 8. Compute expiry ────────────────────────────────────────────────
         expires_at = None
-        if expires_in_days and expires_in_days > 0:
+        # A chosen expiry is a paid-plan option (the upload form offers it to Premium+ only). Free tiers run on the
+        # inactivity window instead, which each download extends — so a chosen date there would not hold anyway.
+        if expires_in_days and expires_in_days > 0 and plan_slug in _PAID_PLANS:
             expires_at = timezone.now() + timedelta(days=expires_in_days)
         elif plan_cfg.get('retention_days'):
             expires_at = timezone.now() + timedelta(days=plan_cfg['retention_days'])
@@ -627,6 +629,7 @@ class ClaimFilesView(APIView):
 
 
 _FOLDER_PLANS = ('free', 'premium', 'pro', 'promax')
+_PAID_PLANS = ('premium', 'pro', 'promax')
 
 
 class FolderListView(APIView):
@@ -703,9 +706,9 @@ class FolderDetailView(APIView):
 class FileSettingsView(APIView):
     """
     PATCH /api/v1/files/{file_id}/settings/
-    Body: {"password": "<string>" | null, "is_one_time": true|false}
-    Password protection requires Premium+.
-    One-time links are available to all logged-in users.
+    Body: {"password": "<string>" | null, "is_one_time": true|false, "gate_off": true|false}
+    All three require Premium+ (the same plans the upload form offers them to).
+    gate_off switches the sponsor step off on this file's download page; the file then earns nothing.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -724,7 +727,7 @@ class FileSettingsView(APIView):
         if 'password' in request.data:
             pw = request.data['password']
             if pw:
-                if request.user.plan not in _FOLDER_PLANS:
+                if request.user.plan not in _PAID_PLANS:
                     return Response(
                         {'error': 'Password protection requires a Premium or higher plan.'},
                         status=status.HTTP_403_FORBIDDEN,
@@ -738,13 +741,24 @@ class FileSettingsView(APIView):
             updated += ['password_hash', 'is_password_protected']
 
         if 'is_one_time' in request.data:
-            if request.user.plan not in _FOLDER_PLANS:
+            if request.user.plan not in _PAID_PLANS:
                 return Response(
                     {'error': 'One-time links require a Premium or higher plan.'},
                     status=status.HTTP_403_FORBIDDEN,
                 )
             file_obj.is_one_time = bool(request.data['is_one_time'])
             updated.append('is_one_time')
+
+        if 'gate_off' in request.data:
+            if request.user.plan not in _PAID_PLANS:
+                return Response(
+                    {'error': 'Switching the sponsor step off requires a Premium or higher plan.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if not isinstance(request.data['gate_off'], bool):
+                return Response({'error': 'gate_off must be true or false.'}, status=status.HTTP_400_BAD_REQUEST)
+            file_obj.gate_off = request.data['gate_off']
+            updated.append('gate_off')
 
         if updated:
             updated.append('updated_at')
