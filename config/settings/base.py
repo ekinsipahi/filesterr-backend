@@ -160,10 +160,12 @@ PLAN_GRACE_DAYS     = config('PLAN_GRACE_DAYS', default=30, cast=int)
 WINBACK_SOFTSELL_DAY = config('WINBACK_SOFTSELL_DAY', default=14, cast=int)
 
 PLAN_CONFIG = {
+    # Free tiers (owner 2026-12-09): a file lives while it gets traffic. retention_days is an INACTIVITY window:
+    # every real download restarts it (apps/files/api/views._extend_retention). Premium+ files never expire.
     'anonymous': {
         'storage_limit':   512 * MB,
-        'file_size_limit': 200 * MB,
-        'retention_days':  1,
+        'file_size_limit': 500 * MB,
+        'retention_days':  7,
         'ads':             True,
         'direct_links':    False,
         'password_protect': False,
@@ -171,9 +173,9 @@ PLAN_CONFIG = {
         'analytics':       'basic',
     },
     'free': {
-        'storage_limit':   5   * GB,
+        'storage_limit':   10  * GB,
         'file_size_limit': 1   * GB,
-        'retention_days':  7,
+        'retention_days':  30,
         'ads':             True,
         'direct_links':    True,
         'password_protect': False,

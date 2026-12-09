@@ -58,3 +58,90 @@ class PublicInfoLeakTests(TestCase):
         owner.plan = 'premium'
         owner.save(update_fields=['plan'])
         self.assertFalse(APIClient().get(f'/api/v1/files/public/{f.share_token}/').json()['ads'])
+
+
+class InactivityRetentionTests(TestCase):
+    """Owner 2026-12-09: free tiers live while they get traffic. Each real download restarts the window."""
+    CHROME = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0.0.0 Safari/537.36")
+
+    def _file(self, **kw):
+        from django.core.files.base import ContentFile
+        from django.core.files.storage import default_storage
+        key = default_storage.save("uploads/t/r.txt", ContentFile(b"hello"))
+        d = dict(original_name="r.txt", size=5, status=File.Status.READY, storage_key=key, mime_type="text/plain")
+        d.update(kw)
+        return File.objects.create(**d)
+
+    def _download(self, f, ua=None):
+        return APIClient(HTTP_USER_AGENT=ua or self.CHROME).get(f"/api/v1/files/public/{f.share_token}/download/")
+
+    def test_download_restarts_free_and_anonymous_windows(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        soon = timezone.now() + timedelta(days=1)
+        owner = User.objects.create_user(email="free@example.com", password="Sup3r-secret-pw!")
+        free = self._file(owner=owner, expires_at=soon)
+        anon = self._file(is_anonymous=True, expires_at=soon)
+        for f, days in ((free, 30), (anon, 7)):
+            self.assertEqual(self._download(f).status_code, 200)
+            f.refresh_from_db()
+            self.assertAlmostEqual((f.expires_at - timezone.now()).total_seconds(), days * 86400, delta=60)
+
+    def test_never_shortens_and_premium_never_gets_a_deadline(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        owner = User.objects.create_user(email="grace@example.com", password="Sup3r-secret-pw!")
+        far = timezone.now() + timedelta(days=60)                       # e.g. a former-premium grace window
+        f = self._file(owner=owner, expires_at=far)
+        self._download(f)
+        f.refresh_from_db()
+        self.assertEqual(f.expires_at, far)
+        prem = User.objects.create_user(email="prem@example.com", password="Sup3r-secret-pw!", plan="premium")
+        p = self._file(owner=prem, expires_at=None)
+        self._download(p)
+        p.refresh_from_db()
+        self.assertIsNone(p.expires_at)
+
+    def test_bot_download_does_not_keep_a_file_alive(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        soon = timezone.now() + timedelta(days=1)
+        f = self._file(is_anonymous=True, expires_at=soon)
+        self._download(f, ua="Googlebot/2.1 (+http://www.google.com/bot.html)")
+        f.refresh_from_db()
+        self.assertEqual(f.expires_at, soon)
+
+    def test_cleanup_keeps_downloaded_anonymous_file(self):
+        from datetime import timedelta
+        from unittest import mock
+        from django.core.management import call_command
+        from django.utils import timezone
+        old = timezone.now() - timedelta(days=10)
+        alive = self._file(is_anonymous=True, expires_at=timezone.now() + timedelta(days=3))
+        dead = self._file(is_anonymous=True, expires_at=timezone.now() - timedelta(hours=1))
+        File.objects.filter(pk__in=[alive.pk, dead.pk]).update(created_at=old)
+        with mock.patch("apps.files.management.commands.cleanup_expired_files.delete_file_from_backend",
+                        return_value=True):
+            call_command("cleanup_expired_files", stdout=__import__("io").StringIO())
+        alive.refresh_from_db(); dead.refresh_from_db()
+        self.assertEqual((alive.status, dead.status), (File.Status.READY, File.Status.DELETED))
+
+    def test_migration_extends_existing_deadlines_only_upwards(self):
+        from datetime import timedelta
+        from importlib import import_module
+        from django.apps import apps as django_apps
+        from django.utils import timezone
+        mig = import_module("apps.files.migrations.0008_extend_expiry_to_inactivity_windows")
+        owner = User.objects.create_user(email="old@example.com", password="Sup3r-secret-pw!")
+        created = timezone.now() - timedelta(days=5)
+        short = self._file(owner=owner, expires_at=created + timedelta(days=7))
+        longer = self._file(owner=owner, expires_at=created + timedelta(days=90))
+        anon = self._file(is_anonymous=True, expires_at=created + timedelta(days=1))
+        File.objects.filter(pk__in=[short.pk, longer.pk, anon.pk]).update(created_at=created)
+        mig.extend(django_apps, None)
+        for f in (short, longer, anon):
+            f.refresh_from_db()
+        self.assertEqual(short.expires_at, short.created_at + timedelta(days=30))
+        self.assertEqual(longer.expires_at, created + timedelta(days=90))
+        self.assertEqual(anon.expires_at, anon.created_at + timedelta(days=7))

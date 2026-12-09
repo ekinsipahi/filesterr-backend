@@ -848,7 +848,29 @@ def _count_download(request, file_obj):
     ua = getattr(request, 'user_agent', None)
     if not (ua and ua.is_bot):
         File.objects.filter(pk=file_obj.pk).update(download_count=F('download_count') + 1)
+        _extend_retention(file_obj)
     _record_event(request, file_obj, 'download')
+
+
+def _retention_days(file_obj):
+    """Inactivity window of the file's plan (None = never expires). Mirrors FileSerializer.get_delete_at."""
+    if file_obj.is_anonymous:
+        plan = 'anonymous'
+    elif file_obj.owner_id:
+        plan = getattr(file_obj.owner, 'plan', 'free') or 'free'
+    else:
+        plan = 'free'
+    return settings.PLAN_CONFIG.get(plan, {}).get('retention_days')
+
+
+def _extend_retention(file_obj):
+    """A file with a deadline stays alive while people download it (owner 2026-12-09): each real download moves
+    expires_at to now + the plan's window. It never shortens a deadline (grace windows, longer windows)."""
+    days = _retention_days(file_obj)
+    if not days or file_obj.expires_at is None:
+        return
+    new_expiry = timezone.now() + timedelta(days=days)
+    File.objects.filter(pk=file_obj.pk, expires_at__lt=new_expiry).update(expires_at=new_expiry)
 
 
 def _record_event(request, file_obj, event_type: str):

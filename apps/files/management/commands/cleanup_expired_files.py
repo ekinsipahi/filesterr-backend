@@ -32,7 +32,8 @@ class Command(BaseCommand):
                     is_anonymous=True,
                     status__in=(File.Status.READY, File.Status.UPLOADING),
                     created_at__lt=cutoff,
-                )
+                # Downloads keep a file alive (expires_at moves forward): never delete before its deadline.
+                ).exclude(expires_at__gt=now)
             else:
                 qs = File.objects.filter(
                     owner__plan=plan_slug,
