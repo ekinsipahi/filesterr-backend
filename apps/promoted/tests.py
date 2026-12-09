@@ -157,9 +157,29 @@ class GateTests(TestCase):
         tt.refresh_from_db()
         self.c.refresh_from_db()
         self.assertEqual((tt.impressions, self.c.impressions), (1, 0))   # only the picked one
-        self.assertEqual(self.gate()["gate"]["campaign"], tt.pk)          # reload: the picked one, no new choice
-        self._follow(self.gate()["gate"])
+        # came back without following: asked again, so someone without TikTok can still take Instagram
+        back = self.gate()
+        self.assertEqual(back["reason"], "choice")
+        res = self.client.post("/api/v1/gate/choose/", {"t": back["choice"]["token"], "p": "tiktok"}, format="json")
+        self.assertEqual((res.json()["gate"]["campaign"], res.json()["reason"]), (tt.pk, "pending"))
+        tt.refresh_from_db()
+        self.assertEqual(tt.impressions, 1)                                # same row, impression not recounted
+        self._follow(res.json()["gate"])
         self.assertEqual(self.gate()["gate"]["campaign"], self.c.pk)      # one platform left → straight to it
+
+    def test_switching_platform_after_picking_one(self):
+        tt = campaign(name="@tt", platform="tiktok", cta_url="https://www.tiktok.com/@ttbrand")
+        token = self.gate()["choice"]["token"]
+        ig = self.client.post("/api/v1/gate/choose/", {"t": token, "p": "instagram"}, format="json").json()["gate"]
+        self.assertEqual(ig["campaign"], self.c.pk)
+        sw = self.client.post("/api/v1/gate/choose/", {"t": token, "p": "tiktok"}, format="json").json()["gate"]
+        self.assertEqual(sw["campaign"], tt.pk)                            # "choose another platform"
+        self._follow(sw)
+        self.assertEqual(self.gate()["gate"]["campaign"], self.c.pk)      # Instagram still waits, no choice left
+        self._follow(self.gate()["gate"])
+        self.assertEqual(self.gate()["reason"], "all_done")
+        campaign(name="@new", platform="tiktok", cta_url="https://www.tiktok.com/@newbrand")
+        self.assertEqual(self.gate()["gate"]["handle"], "newbrand")       # a new account → shown again
 
     def test_choice_token_is_bound_to_the_device(self):
         campaign(name="@tt", platform="tiktok", cta_url="https://www.tiktok.com/@ttbrand")

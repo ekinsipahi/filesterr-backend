@@ -205,15 +205,19 @@ def _reserve(request, campaign, device: str, placement: str, file_obj, geo: dict
     return exp
 
 
-def platform_options(candidates: list, country: str) -> dict:
+def platform_options(candidates: list, country: str, preferred: dict = None) -> dict:
     """{"instagram": c, "tiktok": c} when both platforms have a campaign for this visitor, else {}.
-    Per platform: its priority-country campaigns first, then country-targeted ones, then the rest
-    (top tier), weighted — same order as Linksterr."""
+    Per platform: the campaign this visitor already picked but hasn't followed yet (preferred), else
+    its priority-country campaigns first, then country-targeted ones, then the rest (top tier),
+    weighted — same order as Linksterr."""
     if not getattr(settings, "PROMOTED_PLATFORM_CHOICE", True):
         return {}
     cc = (country or "").upper()
     out = {}
     for platform in CHOICE_PLATFORMS:
+        if (preferred or {}).get(platform) is not None:
+            out[platform] = preferred[platform]
+            continue
         same = [c for c in candidates if c.platform == platform]
         same = ([c for c in same if c.is_priority_for(cc)]
                 or [c for c in same if c.has_country_targeting and c.matches_country(cc)]
@@ -247,22 +251,29 @@ def gate_for(request, placement: str, device: str, file_obj=None, allow_choice: 
     now = timezone.now()
     mine = PromotedExposure.objects.filter(device=device)
     exclude = _excluded(request, device)
+    seen = set(mine.values_list("campaign_id", flat=True))
+    pending = [exp for exp in mine.filter(confirmed_at__isnull=True, campaign_id__in=list(live))
+               .order_by("-last_shown_at")
+               if exp.campaign_id not in exclude and _targets(live[exp.campaign_id], cc)]
+
+    # 0) Instagram or TikTok? — the visitor picks (also on a return visit: a campaign they picked
+    #    but didn't follow stays the option for its platform, so they can still switch platforms)
+    if allow_choice:
+        preferred = {}
+        for exp in pending:
+            preferred.setdefault(live[exp.campaign_id].platform, live[exp.campaign_id])
+        candidates = [c for c in live.values() if c.pk not in exclude and c.pk not in seen and _targets(c, cc)]
+        options = platform_options(candidates, cc, preferred=preferred)
+        if options:
+            return {"choices": options}, "choice"
 
     # 1) shown before, not confirmed, still running for this visitor → show it again
-    for exp in mine.filter(confirmed_at__isnull=True, campaign_id__in=list(live)).order_by("-last_shown_at"):
-        if exp.campaign_id in exclude or not _targets(live[exp.campaign_id], cc):
-            continue
+    for exp in pending:
         PromotedExposure.objects.filter(pk=exp.pk).update(shows=F("shows") + 1, last_shown_at=now, updated_at=now)
         exp.campaign = live[exp.campaign_id]
         return exp, "pending"
 
-    # 2) a campaign this device has never seen — Instagram or TikTok? lets the visitor pick
-    seen = set(mine.values_list("campaign_id", flat=True))
-    if allow_choice:
-        candidates = [c for c in live.values() if c.pk not in exclude and c.pk not in seen and _targets(c, cc)]
-        options = platform_options(candidates, cc)
-        if options:
-            return {"choices": options}, "choice"
+    # 2) a campaign this device has never seen
     pool = eligible(cc, placement, exclude=exclude | seen, live=list(live.values()))
     while pool:
         campaign = pick(pool)
@@ -300,7 +311,10 @@ def choose(request, token: str, platform: str) -> tuple:
     if campaign is None or campaign.pk in _excluded(request, device):
         return None, "gone"
     existing = PromotedExposure.objects.filter(campaign=campaign, device=device).first()
-    if existing is not None:                   # double tap / second tab: same row, no new impression
+    if existing is not None:                   # picked again / double tap: same row, no new impression
+        now = timezone.now()
+        PromotedExposure.objects.filter(pk=existing.pk).update(shows=F("shows") + 1, last_shown_at=now,
+                                                               updated_at=now)
         existing.campaign = campaign
         return existing, "pending"
     file_obj = None
