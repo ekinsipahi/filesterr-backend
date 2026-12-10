@@ -94,3 +94,27 @@ EG "الربح من الانترنت" 1,600; FR "gagner de l'argent sur internet
   sit next to scam content, and Google reads "earn money" pages as YMYL.
 - Say clearly what earns: real, verified visitors on the download gate, not raw downloads.
   Bots, VPN and datacenter traffic do not count.
+
+## Creator audiences (added 2026-12-09, owner: "our pSEO targets are creators")
+
+Source: Ubersuggest US (2840), en. Owner rule: the pSEO pages target creators who share things with
+an audience (YouTubers, Discord/Telegram community owners, affiliates). Sharing files -> Filesterr.
+Sharing only links -> point them to Linksterr (same owners, say so), which is also a Linksterr backlink.
+
+| Keyword | Vol/mo | SD | CPC $ | Intent | Fit |
+|---|---|---|---|---|---|
+| youtube affiliate marketing | 4400 | 49 | 12.40 | commercial | links in descriptions -> Linksterr; files -> Filesterr |
+| youtube affiliate program | 590 | 39 | 8.39 | commercial | same |
+| how to make money on youtube without making video | 880 | 12 | 1.65 | informational | best quick win: share files/links from the channel |
+| how to make money on youtube without making videos | 720 | 32 | 4.11 | informational | same page |
+| how to make money on youtube without showing your face | 210 | 9 | 2.66 | informational | same page |
+| make money on youtube videos | 260 | 13 | 1.21 | informational | creator page |
+| make money on youtube channel | 140 | 11 | 0.86 | informational | creator page |
+| youtube affiliate links | 170 | 63 | 2.67 | commercial | too hard for now |
+| monetize discord server | 30 | 27 | 10.57 | transactional | Discord page |
+| how to monetize discord server | 40 | 40 | 6.77 | informational | Discord page |
+| make money telegram channel | 10 | 10 | 0 | commercial | Telegram page |
+| earn money sharing links | 30 | 21 | 4.00 | informational | Linksterr angle |
+
+Do not tell affiliates to wrap merchant affiliate links (e.g. Amazon) in an interstitial: many programs
+forbid redirects. The honest angle is "the files and your own links you share".
