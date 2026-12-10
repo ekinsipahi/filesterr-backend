@@ -14,6 +14,7 @@ urlpatterns = [
     path('api/v1/support/',   include('apps.support.urls')),
     path('api/v1/gate/',      include('apps.promoted.urls')),  # not /promoted/ — adblock lists match it
     path('api/v1/earnings/',  include('apps.promoted.earnings_urls')),
+    path('api/v1/payouts/',   include('apps.payouts.urls')),
 ]
 
 if settings.DEBUG:
